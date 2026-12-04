@@ -1,6 +1,6 @@
 # PostgreSQL 与 WeKnora：从空库开始
 
-本扩展复用已存在的 WeKnora 服务，不会部署 WeKnora，也不会自动创建 PostgreSQL schema。**已有知识平台数据库直接沿用，不要运行下面的空库初始化步骤。**
+本扩展复用已存在的 WeKnora 服务，不会部署 WeKnora，也默认不会自动创建 PostgreSQL schema。**已有知识平台数据库直接沿用，不要运行下面的空库初始化步骤。**
 
 ## 1. 配置环境变量
 
@@ -17,13 +17,43 @@
 
 ## 2. 初始化 schema 和登记连接
 
-在**扩展仓库**根目录，用具备建 schema 权限的连接运行：
+### 创建 schema（首次）
+
+如果还没安装插件，可以在安装时加 `--init-db`。它在扩展冲突检查通过后，用操作者指定的 PostgreSQL 连接执行 `001_initial.sql`；重复执行不会覆盖已有策略。需要具备建 schema 和表的权限，**不要把这类权限授予 Gateway 运行账号**。初始化失败则不会继续安装并启用插件；若建表成功、后面的包安装失败，已创建的 schema 会保留，可安全重试。
+
+先按上一节设置目标 checkout 和 Gateway 的 `KNOWLEDGE_PLATFORM_DATABASE_URL`，再在**扩展仓库**根目录任选一种：
+
+- **Docker 内部 PostgreSQL**（无需对外发布端口）：
+
+  ```bash
+  PGDATABASE=deerflow PGUSER=postgres bash ./install.sh --init-db \
+    --postgres-container deerflow-docker-postgres-1
+  ```
+
+  容器必须已运行，且允许通过容器内 Unix socket 以指定角色登录。按实际容器名和迁移角色替换示例。
+
+- **宿主机可直接连接的 PostgreSQL**（需要本地 `psql`）：
+
+  ```bash
+  PGHOST=db.example.internal PGDATABASE=deerflow PGUSER=migration_owner \
+    bash ./install.sh --init-db
+  ```
+
+  使用已有的 libpq 凭据配置（如 `PGPASSFILE`），不把密码填入命令。可以另设 `PGPORT`。两种方式的 `PGDATABASE` 都须与 Gateway 连接串里的数据库名一致；仍需操作者确认指向同一个 PostgreSQL 实例。
+
+如果已安装，或者希望继续把迁移分开执行，也可由 schema 所有者手动执行。以下本机 `psql` 命令要求在终端中事先明确设置 `PGHOST`、`PGDATABASE` 和 `PGUSER`，并配置 libpq 凭据；不要依赖系统默认连接。使用 Docker 时，在指定容器中以相同角色执行 `psql`，并用宿主机文件重定向到 `-f -`。
 
 ```bash
-psql "$KNOWLEDGE_PLATFORM_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f deerflow_extension_knowledge_suite/platform/migrations/001_initial.sql
+```
 
-psql "$KNOWLEDGE_PLATFORM_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+### 登记 WeKnora 连接
+
+`--init-db` 只创建 schema 和初始状态表，不写租户、Key 或授权。继续用同一个迁移连接登记空间：
+
+```bash
+psql -X -v ON_ERROR_STOP=1 \
   -v tenant_id=123 -v base_url="$WEKNORA_BASE_URL" -v management_enabled=false \
   -f docs/seed-weknora-connection.sql
 ```

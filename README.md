@@ -19,7 +19,7 @@ DEER_FLOW_PROJECT_ROOT=/absolute/path/to/your/deer-flow bash ./install.sh
 
 如果把本扩展整个放进目标 checkout 的 `examples/`，也可以在目标根目录执行 `bash examples/deerflow-extension-knowledge-suite/install.sh`。
 
-脚本调用官方扩展管理器保存源码快照、更新目标锁文件和配置，并启用 `knowledge-suite`。它不会启动服务、初始化数据库、部署 WeKnora、停用旧插件或修改聊天工具。目标仍启用任一个旧知识扩展时，脚本停止并列出冲突。目标配置路径仍遵循 `DEER_FLOW_CONFIG_PATH`。
+脚本调用官方扩展管理器保存源码快照、更新目标锁文件和配置，并启用 `knowledge-suite`。默认不会启动服务、初始化数据库、部署 WeKnora、停用旧插件或修改聊天工具。空库可以显式添加 `--init-db` [初始化 schema](docs/postgresql.md#2-初始化-schema-和登记连接)，登记 WeKnora 与运行账号授权仍需单独完成。目标仍启用任一个旧知识扩展时，脚本停止并列出冲突。目标配置路径仍遵循 `DEER_FLOW_CONFIG_PATH`。
 
 ## 兼容切换与配置
 
