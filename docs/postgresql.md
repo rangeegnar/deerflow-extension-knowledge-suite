@@ -8,59 +8,71 @@
 
 | 变量 | 用途 |
 | --- | --- |
+| `WEKNORA_TENANT_ID` | 可选，首次登记用的 WeKnora 空间数字 ID，不是知识库 ID。未设置时，初始化只建表。 |
 | `WEKNORA_BASE_URL` | Gateway 能连接到的 WeKnora 根地址。示例是 Docker 服务别名；不要加 `/api/v1`，也不要用指向错误容器的 `localhost`。 |
 | `KNOWLEDGE_PLATFORM_DATABASE_URL` | 知识平台使用的 PostgreSQL 连接串。示例引用部署已有的 `DATABASE_URL`；未定义时，或需要单独数据库时，显式设为你的目标 DSN。 |
 | `WEKNORA_USER_KEY` | WeKnora 读取凭据，用于浏览知识库、文档和聊天检索；请在上游按最小权限配置。 |
 | `WEKNORA_ADMIN_KEY` | 仅启用管理时需要，用于模型、上传和检索设置等管理操作；请使用和读取 Key 不同的凭据。 |
 
-启动前把需要的变量注入安装终端和 Gateway 运行环境。仅用不同变量名保存同一个上游 Key，不会让它变成两套权限。
+把 `KNOWLEDGE_PLATFORM_DATABASE_URL` 注入安装终端和 Gateway 运行环境。两把 Key 的实际值只需提供给 Gateway，不必传给初始化命令。仅用不同变量名保存同一个上游 Key，不会让它变成两套权限。
 
 ## 2. 初始化 schema 和登记连接
 
-### 创建 schema（首次）
+### 选择操作
 
-如果还没安装插件，可以在安装时加 `--init-db`。它在扩展冲突检查通过后，用操作者指定的 PostgreSQL 连接执行 `001_initial.sql`；重复执行不会覆盖已有策略。需要具备建 schema 和表的权限，**不要把这类权限授予 Gateway 运行账号**。初始化失败则不会继续安装并启用插件；若建表成功、后面的包安装失败，已创建的 schema 会保留，可安全重试。
+| 场景 | 安装选项 |
+| --- | --- |
+| 只装插件，不改数据库 | 不加参数 |
+| 第一次安装，同时初始化空库 | `--init-db` |
+| 插件已安装，只想补建表或登记 | `--init-db-only`，不会重装或同步扩展依赖 |
 
-先按上一节设置目标 checkout 和 Gateway 的 `KNOWLEDGE_PLATFORM_DATABASE_URL`，再在**扩展仓库**根目录任选一种：
+初始化使用操作者指定的迁移角色，不需要给 Gateway 运行账号建表权限。已经有可用连接的部署不需要重跑初始化。
 
-- **Docker 内部 PostgreSQL**（无需对外发布端口）：
+### 执行初始化
+
+先在安装终端设置 `DEER_FLOW_PROJECT_ROOT` 和 `KNOWLEDGE_PLATFORM_DATABASE_URL`，再在**扩展仓库根目录**执行。以下以已安装的实例为例；首次安装换成 `--init-db`。
+
+- **Docker 内部 PostgreSQL**（不需要对外发布数据库端口）：
 
   ```bash
-  PGDATABASE=deerflow PGUSER=postgres bash ./install.sh --init-db \
+  PGDATABASE=deerflow PGUSER=postgres bash ./install.sh --init-db-only \
     --postgres-container deerflow-docker-postgres-1
   ```
 
-  容器必须已运行，且允许通过容器内 Unix socket 以指定角色登录。按实际容器名和迁移角色替换示例。
+  容器必须已运行，并且迁移角色能通过容器内 Unix socket 登录。按实际容器、数据库和角色替换示例。若终端未提供 `WEKNORA_TENANT_ID` 或 `WEKNORA_BASE_URL`，脚本会通过 Docker Compose 从目标 DeerFlow 的 `.env`（或 `DEER_FLOW_COMPOSE_ENV_FILE` 指定的文件）读取；终端环境优先。
 
 - **宿主机可直接连接的 PostgreSQL**（需要本地 `psql`）：
 
   ```bash
   PGHOST=db.example.internal PGDATABASE=deerflow PGUSER=migration_owner \
-    bash ./install.sh --init-db
+    WEKNORA_TENANT_ID=123 WEKNORA_BASE_URL=https://weknora.example.internal \
+    bash ./install.sh --init-db-only
   ```
 
-  使用已有的 libpq 凭据配置（如 `PGPASSFILE`），不把密码填入命令。可以另设 `PGPORT`。两种方式的 `PGDATABASE` 都须与 Gateway 连接串里的数据库名一致；仍需操作者确认指向同一个 PostgreSQL 实例。
+  将 `123` 和地址换成实际值。使用 libpq 凭据配置（如 `PGPASSFILE`），不要在命令里写密码；可以另设 `PGPORT`。两种方式的 `PGDATABASE` 都必须与运行时连接串里的数据库名一致，并由操作者确认指向同一个 PostgreSQL 实例。
 
-如果已安装，或者希望继续把迁移分开执行，也可由 schema 所有者手动执行。以下本机 `psql` 命令要求在终端中事先明确设置 `PGHOST`、`PGDATABASE` 和 `PGUSER`，并配置 libpq 凭据；不要依赖系统默认连接。使用 Docker 时，在指定容器中以相同角色执行 `psql`，并用宿主机文件重定向到 `-f -`。
+### 核对登记和授权
+
+- **配置了空间 ID**：脚本会在建表后，尝试往空的初始策略登记一条**只读连接**。看到 `UPDATE 1` 表示登记成功；`UPDATE 0` 时先核对是否已有连接，不要删表重试。重复执行不会覆盖已有数据。
+- **没有配置空间 ID**：只建表，不登记连接。Key 的实际值始终留在 Gateway 的环境里，数据库只记录变量名。
+- **授权仍是单独一步**：Gateway 运行账号需要 schema `knowledge_platform` 的 `USAGE` 和表 `knowledge_platform.state` 的 `SELECT`、`UPDATE` 权限；安装器不会发放这些权限。
+
+### 手动操作或启用管理
+
+也可以用具备迁移权限的账号手动执行以下命令。先明确设置 `PGHOST`、`PGDATABASE`、`PGUSER` 和 libpq 凭据；不要依赖默认数据库。用 Docker 时，在指定容器中运行 `psql`，并将宿主机上的 SQL 文件通过标准输入传给 `-f -`。
 
 ```bash
+# 已建表时可跳过这条命令。
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f deerflow_extension_knowledge_suite/platform/migrations/001_initial.sql
-```
 
-### 登记 WeKnora 连接
-
-`--init-db` 只创建 schema 和初始状态表，不写租户、Key 或授权。继续用同一个迁移连接登记空间：
-
-```bash
+# 仅对尚未登记连接的空策略执行。
 psql -X -v ON_ERROR_STOP=1 \
-  -v tenant_id=123 -v base_url="$WEKNORA_BASE_URL" -v management_enabled=false \
+  -v tenant_id="$WEKNORA_TENANT_ID" -v base_url="$WEKNORA_BASE_URL" -v management_enabled=false \
   -f docs/seed-weknora-connection.sql
 ```
 
-把 `123` 改成你的 WeKnora 租户数字 ID。登记时只保存服务地址和凭据**变量名**，不保存 Key 的值。成功时应看到 `UPDATE 1`；`UPDATE 0` 表示配置非空、租户 ID 无效或服务地址不合要求。脚本不会覆盖已有连接。Gateway 运行角色需要该 schema 的访问权限及 `knowledge_platform.state` 的读写权限，不一定需要 DDL 权限。
-
-**如需从一开始就启用管理**，首次登记时将 `management_enabled=false` 改为 `true`，同时在 DeerFlow 的插件配置里设 `config.management_enabled: true`。管理操作仍要求 DeerFlow 管理员和插件权限。若已登记后才需要调整，先备份，再由管理员修改连接策略；重复执行初始化不会覆盖它。
+如果首次登记就需要管理功能，可以**手动**把登记命令里的 `management_enabled=false` 改为 `true`，同时配置 DeerFlow 的 `config.management_enabled: true`，并为管理 Key 授予所需的上游权限。已登记为只读的连接应由管理员修改现有策略；重复初始化不会切换权限。
 
 ## 3. 验证
 
