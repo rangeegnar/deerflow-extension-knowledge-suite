@@ -58,6 +58,9 @@ def installer(tmp_path, monkeypatch):
         source = resources.files("deerflow_extension_knowledge_suite").joinpath("platform/migrations/001_initial.sql")
     (example / migration).parent.mkdir(parents=True)
     (example / migration).write_bytes(source.read_bytes())
+    seed = Path("docs/seed-weknora-connection.sql")
+    (example / seed).parent.mkdir()
+    shutil.copyfile(original.parent / seed, example / seed)
     backend = tmp_path / "backend"
     backend.mkdir()
     (backend / "pyproject.toml").touch()
@@ -76,7 +79,12 @@ esac
         tool = fake / name
         tool.write_text("""#!/bin/sh
 printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
-cat > "$SQL_INPUT"
+if [ "$1" = compose ]; then
+    cat >/dev/null
+    printf '%s\\n' "$COMPOSE_OUTPUT"
+    exit 0
+fi
+cat >> "$SQL_INPUT"
 exit "${SQL_STATUS:-0}"
 """)
         tool.chmod(0o755)
@@ -93,6 +101,8 @@ exit "${SQL_STATUS:-0}"
     monkeypatch.setenv("PGHOST", "postgres.example")
     monkeypatch.setenv("PGPASSWORD", "test_secret_never_in_argv")
     monkeypatch.delenv("SQL_STATUS", raising=False)
+    for name in ("WEKNORA_TENANT_ID", "WEKNORA_BASE_URL", "WEKNORA_USER_KEY", "WEKNORA_ADMIN_KEY"):
+        monkeypatch.delenv(name, raising=False)
     return ["bash", str(example / "install.sh")], logfile, sql_input
 
 
@@ -177,3 +187,73 @@ def test_failed_migration_does_not_enable_extension(installer, monkeypatch):
     assert inventory.endswith("extensions list --json")
     assert migrate.startswith("psql ")
     assert sql_input.exists()
+
+
+@pytest.mark.parametrize("mode", ["--init-db", "--init-db-only"])
+def test_explicit_initialization_can_seed_readonly_connection_from_env(installer, monkeypatch, mode):
+    args, logfile, sql_input = installer
+    monkeypatch.setenv("WEKNORA_TENANT_ID", "237")
+    monkeypatch.setenv("WEKNORA_BASE_URL", "http://weknora.example:8080")
+    monkeypatch.setenv("WEKNORA_USER_KEY", "read-secret-dont-pass")
+    monkeypatch.setenv("WEKNORA_ADMIN_KEY", "admin-secret-dont-pass")
+
+    result = subprocess.run([*args, mode], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    calls = logfile.read_text().splitlines()
+    if mode == "--init-db":
+        inventory, migrate, seed, install = calls
+        assert inventory.endswith("extensions list --json")
+        assert install.endswith("--yes --required")
+    else:
+        migrate, seed = calls
+    assert "--single-transaction" in migrate and "--single-transaction" not in seed
+    assert "--set=tenant_id=237" in seed
+    assert "--set=base_url=http://weknora.example:8080" in seed
+    assert "--set=management_enabled=false" in seed
+    assert "read-secret-dont-pass" not in seed and "admin-secret-dont-pass" not in seed
+
+    sql = sql_input.read_text()
+    assert "CREATE TABLE IF NOT EXISTS knowledge_platform.state" in sql
+    assert "UPDATE knowledge_platform.state" in sql
+    assert "AND revision = 0" in sql
+    assert "'WEKNORA_USER_KEY'" in sql and "'WEKNORA_ADMIN_KEY'" in sql
+    assert "read-secret-dont-pass" not in sql and "admin-secret-dont-pass" not in sql
+    assert "GRANT " not in sql
+
+
+@pytest.mark.parametrize(
+    "tenant,base_url",
+    [
+        ("0", "http://weknora.example"),
+        ("１２", "http://weknora.example"),
+        ("237", None),
+        ("237", "http://user:secret@weknora.example"),
+        ("237", "http://weknora.example/api/v1"),
+        ("237", "http://weknora.example:90000"),
+    ],
+)
+def test_seed_input_validation_does_not_change_the_database(installer, monkeypatch, tenant, base_url):
+    args, logfile, sql_input = installer
+    monkeypatch.setenv("WEKNORA_TENANT_ID", tenant)
+    if base_url is not None:
+        monkeypatch.setenv("WEKNORA_BASE_URL", base_url)
+    result = subprocess.run([*args, "--init-db-only"], capture_output=True, text=True, check=False)
+    assert result.returncode == 2
+    assert not logfile.exists() and not sql_input.exists()
+    assert "user:secret" not in result.stderr
+
+
+def test_docker_initialization_uses_compose_to_read_deerflow_dotenv(installer, monkeypatch):
+    args, logfile, _ = installer
+    project = Path(args[1]).parents[2]
+    dotenv = project / ".env"
+    dotenv.write_text("WEKNORA_TENANT_ID=472\nWEKNORA_BASE_URL=${UPSTREAM_URL}\n")
+    compose_result = {"services": {"probe": {"environment": {"WEKNORA_TENANT_ID": "472", "WEKNORA_BASE_URL": "http://weknora.example:8080"}}}}
+    monkeypatch.setenv("COMPOSE_OUTPUT", json.dumps(compose_result))
+    result = subprocess.run([*args, "--init-db-only", "--postgres-container", "named-postgres"], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    compose, migrate, seed = logfile.read_text().splitlines()
+    assert compose.startswith(f"docker compose --env-file {dotenv} ")
+    assert compose.endswith("config --format json")
+    assert migrate.startswith("docker exec -i named-postgres psql ")
+    assert "--set=tenant_id=472" in seed and "--set=base_url=http://weknora.example:8080" in seed

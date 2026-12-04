@@ -33,6 +33,7 @@ test_args=(
     --mount "type=bind,source=$here/tests,target=/suite-tests,readonly"
     --mount "type=bind,source=$here/tools,target=/suite-tools,readonly"
     --mount "type=bind,source=$here/install.sh,target=/suite-installer/install.sh,readonly"
+    --mount "type=bind,source=$here/docs/seed-weknora-connection.sql,target=/suite-installer/docs/seed-weknora-connection.sql,readonly"
     --mount "type=bind,source=$here/config.example.yaml,target=/suite-install/config.example.yaml,readonly"
     --workdir /tmp --entrypoint bash
 )

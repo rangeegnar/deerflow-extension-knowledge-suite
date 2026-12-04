@@ -1,16 +1,60 @@
 #!/usr/bin/env bash
 # Trust and install this local example with the official DeerFlow manager.
-# Only --init-db may create the initial schema; no connection seeding, grants or service startup.
+# Explicit initialization can create the schema and seed a read-only connection.
+# It does not grant privileges or start services.
 set -euo pipefail
 
 usage() {
-  echo "Usage: bash install.sh [--init-db [--postgres-container NAME]]"
+  echo "Usage: bash install.sh [{--init-db|--init-db-only} [--postgres-container NAME]]"
+}
+
+# Use Compose's dotenv parser rather than sourcing the deployment's .env as shell code.
+load_docker_registration_env() {
+  local env_file="${DEER_FLOW_COMPOSE_ENV_FILE:-$project/.env}" rendered values
+  local -a registration
+  [[ "$env_file" == /* ]] || env_file="$project/$env_file"
+  [[ -f "$env_file" ]] || return 0
+  if [[ "${WEKNORA_TENANT_ID+x}" == x && ( -z "${WEKNORA_TENANT_ID:-}" || "${WEKNORA_BASE_URL+x}" == x ) ]]; then
+    return 0
+  fi
+  if [[ -z "${WEKNORA_TENANT_ID:-}" ]] && ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?WEKNORA_TENANT_ID[[:space:]]*[:=]' "$env_file"; then
+    return 0
+  fi
+  if ! rendered="$(docker compose --env-file "$env_file" --project-directory "$project" -f - config --format json 2>/dev/null <<'COMPOSE'
+services:
+  probe:
+    image: scratch
+    environment:
+      WEKNORA_TENANT_ID: "${WEKNORA_TENANT_ID:-}"
+      WEKNORA_BASE_URL: "${WEKNORA_BASE_URL:-}"
+COMPOSE
+)"; then
+    echo "Could not read WeKnora registration settings with Docker Compose." >&2
+    return 2
+  fi
+  if ! values="$(python3 -c '
+import json
+import sys
+
+env = json.load(sys.stdin)["services"]["probe"]["environment"]
+values = [env.get(key) or "" for key in ("WEKNORA_TENANT_ID", "WEKNORA_BASE_URL")]
+if any(not isinstance(value, str) or any(char in value for char in "\r\n\0") for value in values):
+    raise SystemExit(1)
+print(*values, sep="\n")
+' <<< "$rendered" 2>/dev/null)"; then
+    echo "Invalid WeKnora registration values in the Compose environment." >&2
+    return 2
+  fi
+  mapfile -t registration <<< "$values"
+  export WEKNORA_TENANT_ID="${registration[0]:-}" WEKNORA_BASE_URL="${registration[1]:-}"
 }
 
 init_db=false
+init_db_only=false
 postgres_container=
-if [[ "${1:-}" == "--init-db" ]]; then
+if [[ "${1:-}" == "--init-db" || "${1:-}" == "--init-db-only" ]]; then
   init_db=true
+  [[ "$1" != "--init-db-only" ]] || init_db_only=true
   shift
   if [[ "${1:-}" == "--postgres-container" && "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
     postgres_container="$2"
@@ -59,7 +103,42 @@ CHECK_DATABASE
     echo "Missing the packaged Knowledge Suite initial migration." >&2
     exit 2
   fi
-  psql_args=(-X --no-password --set=ON_ERROR_STOP=1 --single-transaction
+  if [[ -n "$postgres_container" ]]; then
+    load_docker_registration_env
+  fi
+  seed=
+  if [[ -n "${WEKNORA_TENANT_ID:-}" ]]; then
+    if ! (LC_ALL=C; [[ "$WEKNORA_TENANT_ID" =~ ^[1-9][0-9]{0,19}$ ]]); then
+      echo "WEKNORA_TENANT_ID must be a positive ASCII decimal ID of at most 20 digits." >&2
+      exit 2
+    fi
+    if ! python3 - <<'CHECK_WEKNORA'
+import os
+import re
+from urllib.parse import urlsplit
+
+url = os.getenv("WEKNORA_BASE_URL", "")
+try:
+    if not re.fullmatch(r"https?://[^\s@/?#\\\x00-\x1f\x7f]+/?", url):
+        raise SystemExit(1)
+    endpoint = urlsplit(url)
+    if not endpoint.hostname or endpoint.port == 0:
+        raise SystemExit(1)
+except ValueError:
+    raise SystemExit(1) from None
+CHECK_WEKNORA
+    then
+      echo "Automatic WeKnora registration requires a valid HTTP(S) WEKNORA_BASE_URL with no path or credentials." >&2
+      exit 2
+    fi
+    seed="$source_dir/docs/seed-weknora-connection.sql"
+    if [[ ! -r "$seed" ]]; then
+      echo "Missing the Knowledge Suite WeKnora seed SQL." >&2
+      exit 2
+    fi
+  fi
+
+  psql_args=(-X --no-password --set=ON_ERROR_STOP=1
              "--dbname=$PGDATABASE" "--username=$PGUSER" --file=-)
   if [[ -n "$postgres_container" ]]; then
     migrate=(docker exec -i "$postgres_container" psql --host=/var/run/postgresql "${psql_args[@]}")
@@ -74,11 +153,21 @@ CHECK_DATABASE
     exit 2
   fi
 fi
-export DEER_FLOW_PROJECT_ROOT="$project"
-cd -- "$project/backend"
-cli=(uv run --frozen --no-group extensions deerflow extensions)
-"${cli[@]}" list --json | python3 "$source_dir/tools/check_conflicts.py"
+if ! "$init_db_only"; then
+  export DEER_FLOW_PROJECT_ROOT="$project"
+  cd -- "$project/backend"
+  cli=(uv run --frozen --no-group extensions deerflow extensions)
+  "${cli[@]}" list --json | python3 "$source_dir/tools/check_conflicts.py"
+fi
 if "$init_db"; then
-  "${migrate[@]}" < "$migration"
+  "${migrate[@]}" --single-transaction < "$migration"
+  if [[ -n "$seed" ]]; then
+    # The seed SQL only updates the untouched initial policy and stores no Key values.
+    "${migrate[@]}" --set="tenant_id=$WEKNORA_TENANT_ID" \
+      --set="base_url=$WEKNORA_BASE_URL" --set=management_enabled=false < "$seed"
+  fi
+fi
+if "$init_db_only"; then
+  exit 0
 fi
 exec "${cli[@]}" install "$source_dir" --yes --required
