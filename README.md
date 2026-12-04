@@ -39,6 +39,12 @@ DEER_FLOW_PROJECT_ROOT=/absolute/path/to/your/deer-flow bash ./install.sh
 再按备份恢复其他设置并启用原本启用的旧条目，最后重启**目标** Gateway。
 包安装、停用和回退均不会删除知识库数据。
 
+正常卸载（`make extension-remove NAME=knowledge-suite`）也保留 PostgreSQL 连接策略。
+如果重装 WeKnora 后空间 ID 或地址变了，先更新目标 DeerFlow 的 `.env`，再用
+[`--init-db --replace-connection` 重装套件](docs/postgresql.md#重装时刷新单连接)。
+已安装只想改连接时改用 `--init-db-only --replace-connection`。两种操作都不删表。
+这个流程管理一条共享的 WeKnora 连接；多个管理员和多个知识库可以使用同一个空间。
+
 ## 验证
 
 - `uv run --project backend --no-sync python scripts/check_extension.py /absolute/path/to/deerflow-extension-knowledge-suite` 校验项目、wheel 和已打包的 UI。

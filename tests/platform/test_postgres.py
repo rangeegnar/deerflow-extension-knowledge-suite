@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 import pytest
+from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
 
@@ -130,3 +131,108 @@ def test_runtime_role_can_replace_without_schema_ddl_privileges(database):
     assert runtime.replace({"connections": []}, expected_revision=0) == 1
     with pytest.raises(psycopg.errors.InsufficientPrivilege), psycopg.connect(runtime_dsn) as conn:
         conn.execute("CREATE TABLE knowledge_platform.runtime_must_not_create (id bigint PRIMARY KEY)")
+
+
+def _refresh_weknora(conn, tenant_id, base_url):
+    path = Path(__file__).resolve().parents[2] / "docs/replace-weknora-connection.sql"
+    if not path.parent.is_dir():
+        path = Path("/suite-installer/docs") / path.name
+    # The installer uses psql's quoted variables; send equivalent literals via psycopg.
+    statement = path.read_text()
+    for name, value in {"tenant_id": tenant_id, "base_url": base_url}.items():
+        statement = statement.replace(f":'{name}'", sql.Literal(value).as_string(conn))
+    conn.execute(statement)
+
+
+def _weknora(tenant_id="312", base_url="http://old-weknora:8080", managed=True):
+    return {
+        "id": "weknora",
+        "provider": "weknora",
+        "tenant_id": tenant_id,
+        "base_url": base_url,
+        "read_api_key_env": "WEKNORA_USER_KEY",
+        "api_key_env": "WEKNORA_ADMIN_KEY",
+        "tenant_wide_access": True,
+        "management_enabled": managed,
+    }
+
+
+def test_reinstall_rebinds_only_one_weknora_connection_without_recreating_table(database):
+    _, store = repo(database)
+    # Keep the entire platform disabled. A connection refresh must not enable it.
+    before = {"authorization_mode": "tenant_roles", "connections": [_weknora()], "policy": {"defaults": {"enabled": False}}}
+    store.replace(before, expected_revision=0)
+    with psycopg.connect(database) as conn:
+        oid = conn.execute("SELECT 'knowledge_platform.state'::regclass::oid").fetchone()
+        conn.execute("CREATE TABLE knowledge_platform.unrelated_marker (id integer PRIMARY KEY)")
+        conn.execute("INSERT INTO knowledge_platform.unrelated_marker VALUES (9)")
+        _refresh_weknora(conn, "721", "http://new-weknora:8080")
+        assert conn.execute("SELECT 'knowledge_platform.state'::regclass::oid").fetchone() == oid
+        assert conn.execute("SELECT * FROM knowledge_platform.unrelated_marker").fetchone() == (9,)
+    after = store.read()
+    assert after.revision == 2
+    assert after.document == {**before, "connections": [_weknora("721", "http://new-weknora:8080", managed=False)]}
+    with psycopg.connect(database) as conn:
+        _refresh_weknora(conn, "721", "http://new-weknora:8080")
+    assert store.read() == after
+
+
+def test_reinstall_same_target_does_not_revoke_existing_management(database):
+    _, store = repo(database)
+    store.replace({"authorization_mode": "tenant_roles", "connections": [_weknora()]}, expected_revision=0)
+    before = store.read()
+    with psycopg.connect(database) as conn:
+        _refresh_weknora(conn, "312", "http://old-weknora:8080/")
+    assert store.read() == before
+
+
+def test_reinstall_can_register_an_empty_tenant_policy(database):
+    _, store = repo(database)
+    with psycopg.connect(database) as conn:
+        _refresh_weknora(conn, "721", "http://new-weknora:8080")
+    after = store.read()
+    assert after.revision == 1
+    assert after.document == {"authorization_mode": "tenant_roles", "connections": [_weknora("721", "http://new-weknora:8080", managed=False)]}
+
+
+@pytest.mark.parametrize("mode,connections", [
+    ("explicit", [_weknora()]),
+    ("tenant_roles", [_weknora(), {**_weknora(), "id": "other"}]),
+    ("tenant_roles", [{**_weknora(), "id": "other"}]),
+    ("tenant_roles", [{**_weknora(), "tenant_wide_access": False}]),
+])
+def test_reinstall_refuses_to_change_an_incompatible_policy(database, mode, connections):
+    _, store = repo(database)
+    store.replace({"authorization_mode": mode, "connections": connections}, expected_revision=0)
+    before = store.read()
+    with pytest.raises(psycopg.errors.RaiseException, match="single WeKnora"), psycopg.connect(database) as conn:
+        _refresh_weknora(conn, "721", "http://new-weknora:8080")
+    assert store.read() == before
+
+
+@pytest.mark.parametrize("extra,connection_fields", [
+    ({}, {"extra": False}),
+    ({}, {"management_enabled": "true"}),
+    ({}, {"tenant_id": 312}),
+    ({"grants": [{"space": "another-policy"}]}, {}),
+    ({"policy": {"spaces": {"another-policy": {}}}}, {}),
+])
+def test_reinstall_refuses_malformed_or_explicit_grant_state(database, extra, connection_fields):
+    _, store = repo(database)
+    current = {"authorization_mode": "tenant_roles", "connections": [{**_weknora(), **connection_fields}], **extra}
+    store.replace(current, expected_revision=0)
+    before = store.read()
+    with pytest.raises(psycopg.errors.RaiseException, match="single WeKnora"), psycopg.connect(database) as conn:
+        _refresh_weknora(conn, "721", "http://new-weknora:8080")
+    assert store.read() == before
+
+
+def test_reinstall_does_not_preserve_an_invalid_stored_url(database):
+    _, store = repo(database)
+    before = {"authorization_mode": "tenant_roles", "connections": [_weknora(base_url="http://old-weknora:8080//")]}
+    store.replace(before, expected_revision=0)
+    with psycopg.connect(database) as conn:
+        _refresh_weknora(conn, "312", "http://old-weknora:8080")
+    after = store.read()
+    assert after.revision == 2
+    assert after.document == {**before, "connections": [_weknora(managed=False)]}

@@ -61,6 +61,9 @@ def installer(tmp_path, monkeypatch):
     seed = Path("docs/seed-weknora-connection.sql")
     (example / seed).parent.mkdir()
     shutil.copyfile(original.parent / seed, example / seed)
+    replace_sql = original.parent / "docs/replace-weknora-connection.sql"
+    if replace_sql.is_file():
+        shutil.copyfile(replace_sql, example / "docs" / replace_sql.name)
     backend = tmp_path / "backend"
     backend.mkdir()
     (backend / "pyproject.toml").touch()
@@ -72,6 +75,7 @@ def installer(tmp_path, monkeypatch):
 printf '%s\\n' "$*" >> "$CALLS"
 case "$*" in
   *'list --json') printf '%s\\n' "$INVENTORY" ;;
+  *'install '*) exit "${INSTALL_STATUS:-0}" ;;
 esac
 """)
     uv.chmod(0o755)
@@ -101,6 +105,7 @@ exit "${SQL_STATUS:-0}"
     monkeypatch.setenv("PGHOST", "postgres.example")
     monkeypatch.setenv("PGPASSWORD", "test_secret_never_in_argv")
     monkeypatch.delenv("SQL_STATUS", raising=False)
+    monkeypatch.delenv("INSTALL_STATUS", raising=False)
     for name in ("WEKNORA_TENANT_ID", "WEKNORA_BASE_URL", "WEKNORA_USER_KEY", "WEKNORA_ADMIN_KEY"):
         monkeypatch.delenv(name, raising=False)
     return ["bash", str(example / "install.sh")], logfile, sql_input
@@ -310,5 +315,68 @@ def test_runtime_grant_rejects_wrong_or_ambiguous_roles_without_running_sql(inst
 def test_runtime_grant_option_does_not_implicitly_select_initialization(installer):
     args, logfile, sql_input = installer
     result = subprocess.run([*args, "--runtime-role", "app"], capture_output=True, text=True, check=False)
+    assert result.returncode == 2
+    assert not logfile.exists() and not sql_input.exists()
+
+
+@pytest.mark.parametrize("mode", ["--init-db", "--init-db-only"])
+def test_replace_connection_uses_dotenv_after_any_package_install(installer, monkeypatch, mode):
+    args, logfile, sql_input = installer
+    project = Path(args[1]).parents[2]
+    dotenv = project / ".env"
+    dotenv.write_text("WEKNORA_TENANT_ID=721\nWEKNORA_BASE_URL=${WEKNORA_HOST}\n")
+    monkeypatch.setenv("COMPOSE_OUTPUT", json.dumps({"services": {"probe": {"environment": {
+        "WEKNORA_TENANT_ID": "721", "WEKNORA_BASE_URL": "http://new-weknora:8080",
+    }}}}))
+    monkeypatch.setenv("WEKNORA_ADMIN_KEY", "do-not-persist-this-key")
+    result = subprocess.run(
+        [*args, mode, "--replace-connection", "--postgres-container", "named-postgres", "--runtime-role", "app"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    compose, *steps, replace = logfile.read_text().splitlines()
+    assert compose.startswith(f"docker compose --env-file {dotenv} ")
+    if mode == "--init-db":
+        listing, package_install = steps
+        assert listing.endswith("extensions list --json")
+        assert package_install.endswith("--yes --required")
+    else:
+        assert not steps
+    assert replace.startswith("docker exec -i named-postgres psql ")
+    assert "--single-transaction" in replace and "--set=runtime_role=app" in replace
+    assert "--set=tenant_id=721" in replace and "--set=base_url=http://new-weknora:8080" in replace
+    assert "do-not-persist-this-key" not in replace + sql_input.read_text()
+
+
+def test_failed_package_install_leaves_connection_untouched(installer, monkeypatch):
+    args, logfile, sql_input = installer
+    monkeypatch.setenv("WEKNORA_TENANT_ID", "721")
+    monkeypatch.setenv("WEKNORA_BASE_URL", "http://new-weknora")
+    monkeypatch.setenv("INSTALL_STATUS", "23")
+    result = subprocess.run([*args, "--init-db", "--replace-connection"], capture_output=True, text=True, check=False)
+    assert result.returncode == 23
+    assert len(logfile.read_text().splitlines()) == 2
+    assert not sql_input.exists()
+
+
+def test_replace_requires_explicit_tenant_before_work(installer):
+    args, logfile, sql_input = installer
+    result = subprocess.run([*args, "--init-db", "--replace-connection"], capture_output=True, text=True, check=False)
+    assert result.returncode == 2
+    assert "WEKNORA_TENANT_ID" in result.stderr
+    assert not logfile.exists() and not sql_input.exists()
+
+
+@pytest.mark.parametrize("base_url", [
+    "http://10.999.0.1",
+    "http://weknora%2fother",
+    "http://[::1]suffix",
+    "http://[::1]:",
+])
+def test_replace_rejects_urls_the_runtime_cannot_use(installer, monkeypatch, base_url):
+    args, logfile, sql_input = installer
+    monkeypatch.setenv("WEKNORA_TENANT_ID", "721")
+    monkeypatch.setenv("WEKNORA_BASE_URL", base_url)
+    result = subprocess.run([*args, "--init-db", "--replace-connection"], capture_output=True, text=True, check=False)
     assert result.returncode == 2
     assert not logfile.exists() and not sql_input.exists()
