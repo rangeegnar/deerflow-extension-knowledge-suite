@@ -1,0 +1,33 @@
+# Example fragment. Keep the other existing plugin entries and chat settings.
+# On a migration, first disable the four legacy plugins while retaining their
+# configuration. Copy only the old weknora config mapping under retrieval.
+plugins:
+  - name: knowledge-suite
+    package: deerflow-extension-knowledge-suite
+    use: deerflow_extension_knowledge_suite:install
+    enabled: true
+    required: true
+    config:
+      # An explicit opt-in; still subject to host roles, PostgreSQL per-connection
+      # settings, and separate WeKnora read/management credentials.
+      management_enabled: false
+      retrieval:
+        use_platform_catalog: true
+        match_count: 8
+        # Leave rerank absent to preserve an existing no-rerank configuration.
+        # Uncomment only if this was configured previously; use the old values:
+        # rerank:
+        #   connection_id: existing-connection-id
+        #   tenant_id: "42"
+
+# Keep your existing knowledge_base entry, or ensure at least these keys:
+knowledge_base:
+  enabled: true
+  scope_selection_enabled: true
+
+# Merge this entry with existing tools; don't add a second knowledge_search.
+tools:
+  - name: knowledge_search
+    group: knowledge
+    use: deerflow.knowledge.tools:knowledge_search_tool
+    provider: weknora
