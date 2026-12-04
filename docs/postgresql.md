@@ -36,7 +36,7 @@
 
   ```bash
   PGDATABASE=deerflow PGUSER=postgres bash ./install.sh --init-db-only \
-    --postgres-container deerflow-docker-postgres-1
+    --postgres-container deerflow-docker-postgres-1 --runtime-role deerflow
   ```
 
   容器必须已运行，并且迁移角色能通过容器内 Unix socket 登录。按实际容器、数据库和角色替换示例。若终端未提供 `WEKNORA_TENANT_ID` 或 `WEKNORA_BASE_URL`，脚本会通过 Docker Compose 从目标 DeerFlow 的 `.env`（或 `DEER_FLOW_COMPOSE_ENV_FILE` 指定的文件）读取；终端环境优先。
@@ -55,7 +55,7 @@
 
 - **配置了空间 ID**：脚本会在建表后，尝试往空的初始策略登记一条**只读连接**。看到 `UPDATE 1` 表示登记成功；`UPDATE 0` 时先核对是否已有连接，不要删表重试。重复执行不会覆盖已有数据。
 - **没有配置空间 ID**：只建表，不登记连接。Key 的实际值始终留在 Gateway 的环境里，数据库只记录变量名。
-- **授权仍是单独一步**：Gateway 运行账号需要 schema `knowledge_platform` 的 `USAGE` 和表 `knowledge_platform.state` 的 `SELECT`、`UPDATE` 权限；安装器不会发放这些权限。
+- **授权可选**：加 `--runtime-role deerflow` 会在建表的同一事务中授予该角色 schema `knowledge_platform` 的 `USAGE` 和表 `knowledge_platform.state` 的 `SELECT`、`UPDATE`，不授予建表或删表权限。角色必须已存在、与运行连接串里明确指定的用户名相同，且不能是迁移账号。不传该选项时，不改权限；按部署需要单独授权。
 
 ### 手动操作或启用管理
 

@@ -257,3 +257,58 @@ def test_docker_initialization_uses_compose_to_read_deerflow_dotenv(installer, m
     assert compose.endswith("config --format json")
     assert migrate.startswith("docker exec -i named-postgres psql ")
     assert "--set=tenant_id=472" in seed and "--set=base_url=http://weknora.example:8080" in seed
+
+
+@pytest.mark.parametrize("initialize", ["--init-db", "--init-db-only"])
+def test_explicit_runtime_role_gets_only_minimum_grants_in_schema_transaction(installer, initialize):
+    args, logfile, sql_input = installer
+    result = subprocess.run(
+        [*args, initialize, "--runtime-role", "app", "--postgres-container", "named-postgres"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = logfile.read_text().splitlines()
+    if initialize == "--init-db":
+        inventory, migrate, install = calls
+        assert inventory.endswith("extensions list --json")
+        assert install.endswith("--yes --required")
+    else:
+        (migrate,) = calls
+    assert migrate.startswith("docker exec -i named-postgres psql ")
+    assert "--single-transaction" in migrate and "--set=ON_ERROR_STOP=1" in migrate
+    assert "--set=runtime_role=app" in migrate
+    sql = sql_input.read_text()
+    assert "CREATE TABLE IF NOT EXISTS knowledge_platform.state" in sql
+    assert [line for line in sql.splitlines() if line.startswith("GRANT ")] == [
+        'GRANT USAGE ON SCHEMA knowledge_platform TO :"runtime_role";',
+        'GRANT SELECT, UPDATE ON TABLE knowledge_platform.state TO :"runtime_role";',
+    ]
+
+
+@pytest.mark.parametrize(
+    "role,dsn,owner",
+    [
+        ("different", "postgresql://app@runtime.invalid/example", "migration_owner"),
+        ("PUBLIC", "postgresql://PUBLIC@runtime.invalid/example", "migration_owner"),
+        ("app", "postgresql://app@runtime.invalid/example", "app"),
+        ("app", "postgresql://app@runtime.invalid/example?user=other", "migration_owner"),
+        ("app", "postgresql://runtime.invalid/example", "migration_owner"),
+        ('a";DROP', "postgresql://a%22%3BDROP@runtime.invalid/example", "migration_owner"),
+    ],
+)
+def test_runtime_grant_rejects_wrong_or_ambiguous_roles_without_running_sql(installer, monkeypatch, role, dsn, owner):
+    args, logfile, sql_input = installer
+    monkeypatch.setenv("KNOWLEDGE_PLATFORM_DATABASE_URL", dsn)
+    monkeypatch.setenv("PGUSER", owner)
+    result = subprocess.run([*args, "--init-db-only", "--runtime-role", role], capture_output=True, text=True, check=False)
+    assert result.returncode == 2
+    assert not logfile.exists() and not sql_input.exists()
+
+
+def test_runtime_grant_option_does_not_implicitly_select_initialization(installer):
+    args, logfile, sql_input = installer
+    result = subprocess.run([*args, "--runtime-role", "app"], capture_output=True, text=True, check=False)
+    assert result.returncode == 2
+    assert not logfile.exists() and not sql_input.exists()

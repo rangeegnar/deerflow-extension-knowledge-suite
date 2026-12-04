@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Trust and install this local example with the official DeerFlow manager.
 # Explicit initialization can create the schema and seed a read-only connection.
-# It does not grant privileges or start services.
+# Grants to a runtime role are opt-in. This wrapper does not start services.
 set -euo pipefail
 
 usage() {
-  echo "Usage: bash install.sh [{--init-db|--init-db-only} [--postgres-container NAME]]"
+  echo "Usage: bash install.sh [{--init-db|--init-db-only} [--postgres-container NAME] [--runtime-role ROLE]]"
 }
 
 # Use Compose's dotenv parser rather than sourcing the deployment's .env as shell code.
@@ -52,14 +52,25 @@ print(*values, sep="\n")
 init_db=false
 init_db_only=false
 postgres_container=
+runtime_role=
 if [[ "${1:-}" == "--init-db" || "${1:-}" == "--init-db-only" ]]; then
   init_db=true
   [[ "$1" != "--init-db-only" ]] || init_db_only=true
   shift
-  if [[ "${1:-}" == "--postgres-container" && "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
-    postgres_container="$2"
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --postgres-container)
+        [[ -z "$postgres_container" && "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { usage >&2; exit 2; }
+        postgres_container="$2"
+        ;;
+      --runtime-role)
+        [[ -z "$runtime_role" && -n "${2:-}" ]] || { usage >&2; exit 2; }
+        runtime_role="$2"
+        ;;
+      *) usage >&2; exit 2 ;;
+    esac
     shift 2
-  fi
+  done
 fi
 if [[ "$#" != 0 ]]; then
   usage >&2
@@ -81,22 +92,30 @@ if "$init_db"; then
     echo "--init-db requires explicit PGDATABASE and PGUSER for the migration connection." >&2
     exit 2
   fi
-  if ! python3 - <<'CHECK_DATABASE'
+  python3 - "$runtime_role" <<'CHECK_DATABASE' || exit 2
 import os
+import re
+import sys
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 try:
     target = urlsplit(os.environ["KNOWLEDGE_PLATFORM_DATABASE_URL"])
-    matches = unquote(target.path.removeprefix("/")) == os.environ["PGDATABASE"]
-    overrides_db = any(key == "dbname" for key, _ in parse_qsl(target.query, keep_blank_values=True))
+    options = {key.lower() for key, _ in parse_qsl(target.query, keep_blank_values=True)}
 except ValueError:
-    raise SystemExit(1) from None
-raise SystemExit(0 if matches and not overrides_db else 1)
+    raise SystemExit("Invalid KNOWLEDGE_PLATFORM_DATABASE_URL for initialization.") from None
+if unquote(target.path.removeprefix("/")) != os.environ["PGDATABASE"] or "dbname" in options:
+    raise SystemExit("PGDATABASE must match the explicit database in KNOWLEDGE_PLATFORM_DATABASE_URL (no dbname override).")
+role = sys.argv[1]
+if role and (
+    not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,62}", role)
+    or role.lower() == "public"
+    or role.lower().startswith("pg_")
+    or role == os.environ["PGUSER"]
+    or "user" in options
+    or unquote(target.username or "") != role
+):
+    raise SystemExit("--runtime-role must match the explicit application username in KNOWLEDGE_PLATFORM_DATABASE_URL, not the migration role, PUBLIC or a reserved role.")
 CHECK_DATABASE
-  then
-    echo "PGDATABASE must match the explicit database in KNOWLEDGE_PLATFORM_DATABASE_URL (no dbname override)." >&2
-    exit 2
-  fi
 
   migration="$source_dir/deerflow_extension_knowledge_suite/platform/migrations/001_initial.sql"
   if [[ ! -r "$migration" ]]; then
@@ -160,7 +179,17 @@ if ! "$init_db_only"; then
   "${cli[@]}" list --json | python3 "$source_dir/tools/check_conflicts.py"
 fi
 if "$init_db"; then
-  "${migrate[@]}" --single-transaction < "$migration"
+  if [[ -n "$runtime_role" ]]; then
+    # psql quotes the role as an identifier. A failed grant rolls back the schema initialization.
+    {
+      cat -- "$migration" && cat <<'GRANTS'
+GRANT USAGE ON SCHEMA knowledge_platform TO :"runtime_role";
+GRANT SELECT, UPDATE ON TABLE knowledge_platform.state TO :"runtime_role";
+GRANTS
+    } | "${migrate[@]}" --single-transaction --set="runtime_role=$runtime_role"
+  else
+    "${migrate[@]}" --single-transaction < "$migration"
+  fi
   if [[ -n "$seed" ]]; then
     # The seed SQL only updates the untouched initial policy and stores no Key values.
     "${migrate[@]}" --set="tenant_id=$WEKNORA_TENANT_ID" \
