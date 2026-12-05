@@ -34,9 +34,77 @@ cd ..
 
 ### 2. 配置 WeKnora（首次部署按需初始化）
 
+#### WeKnora 项目
+
+WeKnora 是独立服务。已有可用实例时，直接登录目标空间；首次部署时，在 DeerFlow 仓库外的部署目录下载 [腾讯官方 WeKnora 仓库](https://github.com/Tencent/WeKnora)。本插件已验证 `v0.8.3`：
+
+```bash
+git clone --branch v0.8.3 --depth 1 https://github.com/Tencent/WeKnora.git WeKnora
+```
+
+进入 `WeKnora/`，按照 [WeKnora 官方 Docker Compose 说明](https://github.com/Tencent/WeKnora/blob/v0.8.3/README_CN.md#使用-docker-compose-部署) 准备 **WeKnora 自己的 `.env`**。使用该版本的镜像时，将其中的 `WEKNORA_VERSION` 设为 `v0.8.3`。
+
+#### 同机 Docker 部署：配置两份 Compose 覆盖文件
+
+当 DeerFlow 和 WeKnora 作为同一台机器上的两个 Compose 项目运行时，**两个仓库各加一份覆盖文件**。它们把 Gateway 和 WeKnora 后端接入同一张网络，原有的 Compose 文件保持不变。Gateway 已经能通过独立的后端地址访问 WeKnora 时，可以跳过共享网络这一步。
+
+先在 Docker 宿主机上创建共享网络：
+
+```bash
+docker network inspect deerflow-weknora-link >/dev/null 2>&1 ||
+  docker network create deerflow-weknora-link
+```
+
+**WeKnora：** 在官方 `docker-compose.yml` 旁边新建 `compose.deerflow.yaml`。保留 WeKnora 原来的内部网络，并在共享网络上给 `app` 加上 `weknora-api` 别名：
+
+```yaml
+services:
+  app:
+    networks:
+      WeKnora-network: {}
+      deerflow-weknora-link:
+        aliases: [weknora-api]
+
+networks:
+  deerflow-weknora-link:
+    external: true
+```
+
+**DeerFlow：** 在 DeerFlow 仓库的 `docker/` 目录下新建 `docker-compose.weknora.yaml`。保留 Gateway 原来的内部网络，并加入同一张共享网络：
+
+```yaml
+services:
+  gateway:
+    networks:
+      deer-flow: {}
+      deerflow-weknora-link: {}
+
+networks:
+  deerflow-weknora-link:
+    external: true
+```
+
+在 `WeKnora/` 目录用两份文件启动 WeKnora：
+
+```bash
+docker compose --env-file .env -f docker-compose.yml -f compose.deerflow.yaml up -d
+```
+
+到第 3 步重启 DeerFlow Gateway 时，沿用原来的 Compose 项目名、环境文件和基础配置，把 `-f docker/docker-compose.weknora.yaml` 加在现有 `-f` 文件列表的最后。两边都加载覆盖文件后，Gateway 就可以用 `http://weknora-api:8080` 访问 WeKnora 后端。
+
+启动 WeKnora 后，打开网页登录并切换到要接入 DeerFlow 的空间。
+
 #### 环境变量
 
-将下面几项加入 DeerFlow 的部署 `.env` 或 Gateway 运行环境。换成实际的 WeKnora 地址、空间数字 ID 和 API Key。`${DATABASE_URL}` 复用 DeerFlow 的 PostgreSQL 连接；如果使用独立数据库，改填该库的连接串。
+将下列配置填到 **DeerFlow 的部署 `.env`** 或 Gateway 的运行环境。两个 API Key 都在上一步选定的 WeKnora 空间里创建。
+
+| 变量 | 从哪里取值 |
+| --- | --- |
+| `WEKNORA_BASE_URL` | WeKnora 后端的根地址，用 Gateway 能访问的主机名和端口。示例 `http://weknora-api:8080` 要求 Gateway 和 WeKnora 的 `app` 服务加入同一个 Docker 网络，且 `app` 在该网络上的别名是 `weknora-api`。独立部署时填写 Gateway 可访问的后端地址和端口。 |
+| `KNOWLEDGE_PLATFORM_DATABASE_URL` | 插件保存连接策略所用的 PostgreSQL 连接串。复用 DeerFlow 的数据库时保留 `${DATABASE_URL}`；使用独立数据库时，填该数据库的连接串。这个值来自 DeerFlow 侧的数据库部署。 |
+| `WEKNORA_TENANT_ID` | 在 WeKnora 网页打开 **设置 → 空间信息**，复制当前空间的数字 **空间 ID**。 |
+| `WEKNORA_USER_KEY` | 用当前空间的 Owner 账号打开 **设置 → 发布集成 → API 集成 → API Keys**，创建一把「能力授权」Key，授予 **检索知识库**，并选定 DeerFlow 需要读的知识库范围。 |
+| `WEKNORA_ADMIN_KEY` | 需要管理功能时，在同一页面再创建一把 Key，按用途授予 **全部权限** ；只做浏览和检索时留空。 |
 
 ```dotenv
 WEKNORA_BASE_URL=http://weknora-api:8080
