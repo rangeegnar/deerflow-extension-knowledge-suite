@@ -11,6 +11,84 @@
 - **检索设置**：**管理员**可配置 WeKnora 空间的向量和关键词召回、混合排序融合、默认重排模型及重排阈值。**用户**可按当前检索策略查询获准访问的知识库。
 - **聊天检索**：**管理员和用户**可在聊天中选择全部获准访问的知识库、指定知识库或文档，也可以关闭本次聊天的知识库检索。
 
+## 界面实拍与对比
+
+截图按使用流程排列，点击可查看原图。
+
+### 1. 与官方对比
+
+官方对照使用 [DeerFlow 上游 `27693b1`](https://github.com/bytedance/deer-flow/commit/27693b167dd2287a6c6450f0d1bfdc660dac2623) 源码原样构建的四个扩展：`knowledge-center` 0.1.0、`knowledge-platform` 0.1.0、`knowledge-management` 0.1.0、`weknora` 0.1.1。官方对照在独立 Docker 环境中连接 WeKnora v0.8.3 的演示库；两组截图使用同主题演示数据。
+
+#### 知识库入口与建库
+
+| DeerFlow 官方四扩展 | Knowledge Suite |
+|  :---: | :---:  |
+| 选择已映射的空间和知识库，界面显示上游库 ID<br><a href="assets/readme/official/01-knowledge-center.jpg"><img src="assets/readme/official/01-knowledge-center.jpg" alt="选择已映射的空间和知识库，界面显示上游库 ID" width="380"></a> | 按名称浏览知识库，管理员可直接建库<br><a href="assets/readme/current/01-library-overview.jpg"><img src="assets/readme/current/01-library-overview.jpg" alt="按名称浏览知识库，管理员可直接建库" width="380"></a> |
+
+| Knowledge Suite · 建库 | Knowledge Suite · 模型绑定 |
+|  :---: | :---:  |
+| 选择 RAG / Wiki 索引<br><a href="assets/readme/current/02-create-library.jpg"><img src="assets/readme/current/02-create-library.jpg" alt="选择 RAG / Wiki 索引" width="380"></a> | 绑定摘要模型与向量模型<br><a href="assets/readme/current/03-library-model-binding.jpg"><img src="assets/readme/current/03-library-model-binding.jpg" alt="绑定摘要模型与向量模型" width="380"></a> |
+
+#### 文档导入与处理状态
+
+| DeerFlow 官方四扩展 | Knowledge Suite |
+|  :---: | :---:  |
+| 单文件上传，界面标注最大 16 MiB<br><a href="assets/readme/official/02-file-upload.jpg"><img src="assets/readme/official/02-file-upload.jpg" alt="单文件上传，界面标注最大 16 MiB" width="380"></a> | 从同一入口上传文档或文件夹<br><a href="assets/readme/current/12-document-upload-options.jpg"><img src="assets/readme/current/12-document-upload-options.jpg" alt="从同一入口上传文档或文件夹" width="380"></a> |
+
+| 官方四扩展 · 刷新或查询前 | 官方四扩展 · 刷新或查询后 |
+|  :---: | :---:  |
+| 录入后返回排队状态<br><a href="assets/readme/official/03-submission-snapshot.jpg"><img src="assets/readme/official/03-submission-snapshot.jpg" alt="录入后返回排队状态" width="380"></a> | 手动刷新后显示处理中、可检索<br><a href="assets/readme/official/04-status-refresh.jpg"><img src="assets/readme/official/04-status-refresh.jpg" alt="手动刷新后显示处理中、可检索" width="380"></a> |
+| 重新进入后不显示上次的状态记录<br><a href="assets/readme/official/06-reopened-without-history.jpg"><img src="assets/readme/official/06-reopened-without-history.jpg" alt="重新进入后不显示上次的状态记录" width="380"></a> | 输入上游文档 ID，重新查到已完成<br><a href="assets/readme/official/07-status-by-document-id.jpg"><img src="assets/readme/official/07-status-by-document-id.jpg" alt="输入上游文档 ID，重新查到已完成" width="380"></a> |
+
+| Knowledge Suite · 处理轨迹 | Knowledge Suite · 文档详情 |
+|  :---: | :---:  |
+| 从文档进入处理轨迹<br><a href="assets/readme/current/10-parse-timeline.jpg"><img src="assets/readme/current/10-parse-timeline.jpg" alt="从文档进入处理轨迹" width="380"></a> | 在文档详情中查看摘要和分块<br><a href="assets/readme/current/11-document-chunks.jpg"><img src="assets/readme/current/11-document-chunks.jpg" alt="在文档详情中查看摘要和分块" width="380"></a> |
+
+#### Wiki 与图谱
+
+官方知识中心提示当前连接不支持条目编辑、版本记录与图谱浏览。Knowledge Suite 可以从 Wiki 索引打开正文，查看页面间的引用与一跳邻域；这里展示的是 **Wiki 页面链接图**。两端的图谱总览见下方「与 WeKnora 对比」。
+
+| Wiki 索引 | Wiki 正文 | 图谱邻域 |
+|  :---: | :---: | :---:  |
+| 按目录浏览 Wiki<br><a href="assets/readme/current/13-wiki-index.jpg"><img src="assets/readme/current/13-wiki-index.jpg" alt="按目录浏览 Wiki" width="248"></a> | 查看正文和反向链接<br><a href="assets/readme/current/14-wiki-page.jpg"><img src="assets/readme/current/14-wiki-page.jpg" alt="查看正文和反向链接" width="248"></a> | 查看「工单流转」的一跳邻域<br><a href="assets/readme/current/16-wiki-graph-neighborhood.jpg"><img src="assets/readme/current/16-wiki-graph-neighborhood.jpg" alt="查看「工单流转」的一跳邻域" width="248"></a> |
+
+#### 模型管理与检索设置
+
+以下为 Knowledge Suite 界面。
+
+| 模型列表 | 新建模型 | 编辑模型 |
+|  :---: | :---: | :---:  |
+| 浏览文本、向量和重排模型<br><a href="assets/readme/current/04-model-management.jpg"><img src="assets/readme/current/04-model-management.jpg" alt="浏览文本、向量和重排模型" width="248"></a> | 选择模型类型与服务商<br><a href="assets/readme/current/06-model-create.jpg"><img src="assets/readme/current/06-model-create.jpg" alt="选择模型类型与服务商" width="248"></a> | 查看凭据状态并输入新的 API Key<br><a href="assets/readme/current/05-model-edit.jpg"><img src="assets/readme/current/05-model-edit.jpg" alt="查看凭据状态并输入新的 API Key" width="248"></a> |
+
+| 检索设置 | 高级融合 |
+|  :---: | :---:  |
+| 配置召回参数和重排<br><a href="assets/readme/current/07-retrieval-settings.jpg"><img src="assets/readme/current/07-retrieval-settings.jpg" alt="配置召回参数和重排" width="380"></a> | 展开高级融合<br><a href="assets/readme/current/08-retrieval-fusion.jpg"><img src="assets/readme/current/08-retrieval-fusion.jpg" alt="展开高级融合" width="380"></a> |
+
+#### 聊天检索
+
+| 官方四扩展 · 选择范围 | Knowledge Suite · 选择范围 | Knowledge Suite · 检索结果 |
+|  :---: | :---: | :---:  |
+| 指定知识库和文件<br><a href="assets/readme/official/05-chat-document-scope.jpg"><img src="assets/readme/official/05-chat-document-scope.jpg" alt="指定知识库和文件" width="248"></a> | 展开所选知识库的文件范围<br><a href="assets/readme/current/17-chat-scope-file.jpg"><img src="assets/readme/current/17-chat-scope-file.jpg" alt="展开所选知识库的文件范围" width="248"></a> | 从指定文件检索并给出来源<br><a href="assets/readme/current/18-chat-retrieval.jpg"><img src="assets/readme/current/18-chat-retrieval.jpg" alt="从指定文件检索并给出来源" width="248"></a> |
+
+### 2. 与 WeKnora 对比
+
+#### 新建知识库
+
+在 DeerFlow 中创建「巡检运行手册 · 同步演示」后，首次刷新 WeKnora 的知识库列表就看到了同一条记录。Knowledge Suite 直接调用 WeKnora API，无需额外导入或执行同步任务。
+
+| DeerFlow · Knowledge Suite | WeKnora 原生界面 |
+|  :---: | :---:  |
+| 创建成功后进入新知识库<br><a href="assets/readme/current/sync-02-deerflow-created.jpg"><img src="assets/readme/current/sync-02-deerflow-created.jpg" alt="创建成功后进入新知识库" width="380"></a> | 首次刷新后搜到同一条记录<br><a href="assets/readme/current/sync-03-weknora-after.jpg"><img src="assets/readme/current/sync-03-weknora-after.jpg" alt="首次刷新后搜到同一条记录" width="380"></a> |
+
+#### 文档与 Wiki 图谱
+
+两侧看到的是同一批已解析文档，以及同一知识库的 Wiki 页面链接图。
+
+| DeerFlow · Knowledge Suite | WeKnora 原生界面 |
+|  :---: | :---:  |
+| 三份 Markdown 文档均已解析<br><a href="assets/readme/current/09-document-list.jpg"><img src="assets/readme/current/09-document-list.jpg" alt="三份 Markdown 文档均已解析" width="380"></a> | 原生文档列表显示同一批文件<br><a href="assets/readme/current/sync-04-weknora-documents.jpg"><img src="assets/readme/current/sync-04-weknora-documents.jpg" alt="原生文档列表显示同一批文件" width="380"></a> |
+| Wiki 页面链接图总览<br><a href="assets/readme/current/15-wiki-graph-overview.jpg"><img src="assets/readme/current/15-wiki-graph-overview.jpg" alt="Wiki 页面链接图总览" width="380"></a> | 同一知识库的原生 Wiki 图谱<br><a href="assets/readme/current/sync-05-weknora-wiki-graph.jpg"><img src="assets/readme/current/sync-05-weknora-wiki-graph.jpg" alt="同一知识库的原生 Wiki 图谱" width="380"></a> |
+
 ## 安装与启用
 
 准备好 DeerFlow、WeKnora、PostgreSQL 和 `uv`。已验证 Python 3.12、DeerFlow harness 2.3.0-dev / 扩展 API 0.2.13、WeKnora v0.8.3 兼容接口和 PostgreSQL 16。
