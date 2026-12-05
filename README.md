@@ -1,6 +1,9 @@
 # 知识中心套件 / DeerFlow Knowledge Suite
 
-**这是一个把 [WeKnora](https://github.com/Tencent/WeKnora) 知识库接入 [DeerFlow](https://github.com/bytedance/deer-flow) 的扩展。** 在「扩展 → 知识中心」管理 WeKnora 的库、文档和模型，在聊天中选择要检索的知识范围。不用在两个界面之间切换。WeKnora 仍负责存储、解析和检索文档；插件只用一张 PostgreSQL 表保存连接与权限策略。
+**这是一个把 [WeKnora](https://github.com/Tencent/WeKnora) 知识库接入 [DeerFlow](https://github.com/bytedance/deer-flow) 的扩展。** 在「扩展 → 知识中心」管理 WeKnora 的库、文档和模型，在聊天中选择要检索的知识范围。不用在两个界面之间切换。WeKnora 仍负责存储、解析和检索文档。
+
+> **数据库要求：本扩展必须使用 PostgreSQL（已验证 PostgreSQL 16），不能用 SQLite 替代。**
+> 通过 `KNOWLEDGE_PLATFORM_DATABASE_URL` 指定数据库，可复用 DeerFlow 已有的 PostgreSQL 库。扩展在 `knowledge_platform.state` 表中保存 WeKnora 连接与权限策略。
 
 ### 支持的功能
 
