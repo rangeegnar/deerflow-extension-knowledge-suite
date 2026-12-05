@@ -64,7 +64,7 @@ def adapter(monkeypatch):
     def handle(request):
         assert request.url.host == "tenant.example"
         assert request.headers["X-API-Key"] == _READ_KEY
-        assert request.headers["X-Tenant-ID"] == "12"
+        assert request.headers["X-Tenant-ID"] == state["connections"][0].tenant_id
         path = request.url.path
         state["calls"].append((request.method, path, json.loads(request.content) if request.content else None))
         if path in state.get("search_responses", {}):
@@ -362,10 +362,11 @@ def test_rerank_settings_reject_missing_model_foreign_mode_and_unbounded_options
         ({"applied": False, "outcome": "no_model"}, "no_model", None),
     ],
 )
-async def test_tenant_rerank_uses_native_model_and_threshold_without_request_overrides(adapter, monkeypatch, info, outcome, source):
+@pytest.mark.parametrize("rerank", [True, {"connection_id": "preview", "tenant_id": "12"}], ids=["switch", "legacy"])
+async def test_tenant_rerank_uses_native_model_and_threshold_without_request_overrides(adapter, monkeypatch, info, outcome, source, rerank):
     previous, state = adapter
     monkeypatch.delenv("TEST_WEKNORA_MANAGE_KEY")
-    provider = WeKnoraProvider({"use_platform_catalog": True, "match_count": 100, "rerank": {"connection_id": "preview", "tenant_id": "12"}}, transport=previous._transport)
+    provider = WeKnoraProvider({"use_platform_catalog": True, "match_count": 100, "rerank": rerank}, transport=previous._transport)
     dataset = (await catalog(provider, context())).items[0].id
     scope = {"version": 1, "mode": "selected", "dataset_ids": [dataset], "document_filters": [{"dataset_id": dataset, "document_ids": ["doc-a"]}]}
     state["rerank_meta"] = {"rerank": {**info, "error": "private provider text"}}
@@ -397,6 +398,49 @@ async def test_tenant_rerank_uses_native_model_and_threshold_without_request_ove
     assert "private provider text" not in result.model_dump_json()
     if info.get("model_id"):
         assert info["model_id"] not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_rerank_switch_uses_new_postgres_connection_without_changes_to_config(adapter):
+    previous, state = adapter
+    provider = WeKnoraProvider({"use_platform_catalog": True, "rerank": True}, transport=previous._transport)
+    old_dataset = (await catalog(provider, context())).items[0].id
+    state["connections"] = (state["connections"][0].model_copy(update={"id": "replacement", "tenant_id": "31"}),)
+    state["bases"][-1]["tenant_id"] = 31
+    state["document"]["tenant_id"] = 31
+    new_dataset = (await catalog(provider, context())).items[0].id
+    assert new_dataset != old_dataset
+
+    def scoped(dataset):
+        return context(scope={"version": 1, "mode": "selected", "dataset_ids": [dataset], "document_filters": []})
+
+    with pytest.raises(PermissionError):
+        await provider.search_scoped("example", context=scoped(old_dataset))
+    assert not any(method == "POST" for method, _, _ in state["calls"])
+    result = await provider.search_scoped("example", context=scoped(new_dataset))
+    assert result.hits
+    posts = [(path, body["rerank"]) for method, path, body in state["calls"] if method == "POST"]
+    assert posts == [("/api/v1/knowledge-bases/base-a/hybrid-search", {"enabled": True})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"rerank": False}, {"rerank": None}], ids=["omitted", "false", "legacy-null"])
+async def test_rerank_switch_is_opt_in(adapter, options):
+    previous, state = adapter
+    provider = WeKnoraProvider({"use_platform_catalog": True, **options}, transport=previous._transport)
+    result = await provider.search_scoped("example", context=context())
+    assert result.hits and "meta" not in result.model_dump()
+    assert all("rerank" not in body for method, _, body in state["calls"] if method == "POST")
+
+
+def test_rerank_switch_requires_platform_mode_and_a_yaml_boolean():
+    legacy = {"spaces": [{"base_url": "https://legacy.invalid", "tenant_id": "12", "api_key_env": "LEGACY_KEY", "access_mode": "authenticated"}]}
+    assert Settings.model_validate({**legacy, "rerank": False}).rerank is False
+    with pytest.raises(ValidationError, match="platform"):
+        Settings.model_validate({**legacy, "rerank": True})
+    for value in ("true", "false", 0, 1):
+        with pytest.raises(ValidationError):
+            Settings.model_validate({"use_platform_catalog": True, "rerank": value})
 
 
 @pytest.mark.parametrize("overrides", [{"top_k": 8}, {"threshold": 0.2}])

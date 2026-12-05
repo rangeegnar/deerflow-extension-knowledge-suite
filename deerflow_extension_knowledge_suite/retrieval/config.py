@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from .rerank import RerankSettings
 
@@ -66,7 +66,7 @@ class Settings(BaseModel):
     spaces: tuple[Space, ...] = Field(default=(), max_length=20)
     timeout: float = Field(default=30, gt=0, le=120, allow_inf_nan=False)
     match_count: int = Field(default=8, ge=1, le=100, strict=True)
-    rerank: RerankSettings | None = None
+    rerank: StrictBool | RerankSettings | None = False
 
     @model_validator(mode="after")
     def unique_connections(self) -> Settings:
@@ -75,8 +75,8 @@ class Settings(BaseModel):
                 raise ValueError("Platform catalog mode must omit spaces")
         elif not self.spaces:
             raise ValueError("Configure explicit spaces or enable use_platform_catalog")
-        if self.rerank is not None and not self.use_platform_catalog:
-            raise ValueError("Rerank requires an explicitly selected platform connection")
+        if self.rerank and not self.use_platform_catalog:
+            raise ValueError("Rerank requires platform catalog mode")
         keys = [(str(space.base_url).rstrip("/"), space.tenant_id) for space in self.spaces]
         if len(set(keys)) != len(keys):
             raise ValueError("Configure each endpoint/tenant once, with its explicit access mode")

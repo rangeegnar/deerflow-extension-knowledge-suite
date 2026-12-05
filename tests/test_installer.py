@@ -10,15 +10,6 @@ from pathlib import Path
 
 import pytest
 
-TOOLS = Path(__file__).resolve().parents[1] / "tools"
-if not TOOLS.is_dir():
-    TOOLS = Path("/suite-tools")
-
-
-def check(items):
-    return subprocess.run([sys.executable, str(TOOLS / "check_conflicts.py")], text=True, input=json.dumps(items), capture_output=True, check=False)
-
-
 @pytest.mark.parametrize(
     "key,value",
     [
@@ -27,17 +18,32 @@ def check(items):
         ("entry_point", "deerflow_extension_knowledge_center:install"),
     ],
 )
-def test_enabled_legacy_identity_is_rejected(key, value):
+def test_enabled_legacy_identity_is_rejected(installer, monkeypatch, key, value):
+    args, logfile, sql_input = installer
     record = dict(name="unrelated", package="-", entry_point="other:install", enabled=True)
     record[key] = value
-    assert check([record]).returncode == 2
+    monkeypatch.setenv("INVENTORY", json.dumps([record]))
+    result = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert result.returncode == 2 and "Disable the enabled legacy knowledge entries" in result.stderr
+    assert logfile.read_text().splitlines() == ["run --frozen --no-group extensions deerflow extensions list --json"]
+    assert not sql_input.exists()
+
     record["enabled"] = False
-    assert check([record]).returncode == 0
+    monkeypatch.setenv("INVENTORY", json.dumps([record]))
+    result = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert logfile.read_text().splitlines()[-1].endswith("--yes --required")
+    assert not sql_input.exists()
 
 
-def test_bad_inventory_fails_closed():
-    assert check([{"enabled": True}]).returncode == 2
-    assert check({}).returncode == 2
+@pytest.mark.parametrize("inventory", ['[{"enabled": true}]', "{}", "not-json"])
+def test_bad_inventory_fails_closed(installer, monkeypatch, inventory):
+    args, logfile, sql_input = installer
+    monkeypatch.setenv("INVENTORY", inventory)
+    result = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert result.returncode == 2 and "Cannot verify configured extensions" in result.stderr
+    assert logfile.read_text().splitlines() == ["run --frozen --no-group extensions deerflow extensions list --json"]
+    assert not sql_input.exists()
 
 
 @pytest.fixture
@@ -49,21 +55,15 @@ def installer(tmp_path, monkeypatch):
     if not original.exists():
         original = Path("/suite-installer/install.sh")
     example = tmp_path / "examples" / "knowledge-suite"
-    (example / "tools").mkdir(parents=True)
-    shutil.copyfile(TOOLS / "check_conflicts.py", example / "tools" / "check_conflicts.py")
+    example.mkdir(parents=True)
     shutil.copyfile(original, example / "install.sh")
-    migration = Path("deerflow_extension_knowledge_suite/platform/migrations/001_initial.sql")
-    source = root / migration
-    if not source.is_file():
-        source = resources.files("deerflow_extension_knowledge_suite").joinpath("platform/migrations/001_initial.sql")
-    (example / migration).parent.mkdir(parents=True)
-    (example / migration).write_bytes(source.read_bytes())
-    seed = Path("docs/seed-weknora-connection.sql")
-    (example / seed).parent.mkdir()
-    shutil.copyfile(original.parent / seed, example / seed)
-    replace_sql = original.parent / "docs/replace-weknora-connection.sql"
-    if replace_sql.is_file():
-        shutil.copyfile(replace_sql, example / "docs" / replace_sql.name)
+    migrations = Path("deerflow_extension_knowledge_suite/platform/migrations")
+    (example / migrations).mkdir(parents=True)
+    for name in ("001_initial.sql", "seed-weknora-connection.sql", "replace-weknora-connection.sql"):
+        source = root / migrations / name
+        if not source.is_file():
+            source = resources.files("deerflow_extension_knowledge_suite").joinpath("platform", "migrations", name)
+        (example / migrations / name).write_bytes(source.read_bytes())
     backend = tmp_path / "backend"
     backend.mkdir()
     (backend / "pyproject.toml").touch()

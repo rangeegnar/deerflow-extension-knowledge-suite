@@ -9,6 +9,48 @@ usage() {
   echo "Usage: bash install.sh [{--init-db|--init-db-only} [--postgres-container NAME] [--runtime-role ROLE] [--replace-connection]]"
 }
 
+# Validate the installed extension inventory before changing the deployment.
+check_conflicts() {
+  python3 -c '
+import json
+import re
+import sys
+
+LEGACY = {"knowledge-center", "knowledge-management", "knowledge-platform", "weknora"}
+
+
+def legacy_key(value: str) -> str:
+    return re.sub(r"[-_.]+", "-", value.strip()).lower().removeprefix("deerflow-extension-")
+
+
+def main() -> int:
+    try:
+        inventory = json.load(sys.stdin)
+        if not isinstance(inventory, list):
+            raise ValueError
+        conflicts = set()
+        for item in inventory:
+            if not isinstance(item, dict) or type(item.get("enabled")) is not bool:
+                raise ValueError
+            keys = ("name", "package", "entry_point")
+            if any(not isinstance(item.get(key), str) for key in keys):
+                raise ValueError
+            if item["enabled"]:
+                candidates = [item["name"], item["package"], item["entry_point"].split(":", 1)[0].split(".", 1)[0]]
+                conflicts.update(key for value in candidates if (key := legacy_key(value)) in LEGACY)
+    except (ValueError, TypeError):
+        print("Cannot verify configured extensions; install not started.", file=sys.stderr)
+        return 2
+    if conflicts:
+        print("Disable the enabled legacy knowledge entries explicitly first: " + ", ".join(sorted(conflicts)), file=sys.stderr)
+        return 2
+    return 0
+
+
+raise SystemExit(main())
+'
+}
+
 # Use Compose's dotenv parser rather than sourcing the deployment's .env as shell code.
 load_docker_registration_env() {
   local env_file="${DEER_FLOW_COMPOSE_ENV_FILE:-$project/.env}" rendered values
@@ -125,7 +167,8 @@ if role and (
     raise SystemExit("--runtime-role must match the explicit application username in KNOWLEDGE_PLATFORM_DATABASE_URL, not the migration role, PUBLIC or a reserved role.")
 CHECK_DATABASE
 
-  migration="$source_dir/deerflow_extension_knowledge_suite/platform/migrations/001_initial.sql"
+  migrations_dir="$source_dir/deerflow_extension_knowledge_suite/platform/migrations"
+  migration="$migrations_dir/001_initial.sql"
   if [[ ! -r "$migration" ]]; then
     echo "Missing the packaged Knowledge Suite initial migration." >&2
     exit 2
@@ -187,10 +230,10 @@ CHECK_WEKNORA
       exit 2
     fi
     if "$replace_connection"; then
-      replacement="$source_dir/docs/replace-weknora-connection.sql"
+      replacement="$migrations_dir/replace-weknora-connection.sql"
       [[ -r "$replacement" ]] || { echo "Missing the Knowledge Suite WeKnora replacement SQL." >&2; exit 2; }
     else
-      seed="$source_dir/docs/seed-weknora-connection.sql"
+      seed="$migrations_dir/seed-weknora-connection.sql"
       [[ -r "$seed" ]] || { echo "Missing the Knowledge Suite WeKnora seed SQL." >&2; exit 2; }
     fi
   fi
@@ -214,7 +257,7 @@ if ! "$init_db_only"; then
   export DEER_FLOW_PROJECT_ROOT="$project"
   cd -- "$project/backend"
   cli=(uv run --frozen --no-group extensions deerflow extensions)
-  "${cli[@]}" list --json | python3 "$source_dir/tools/check_conflicts.py"
+  "${cli[@]}" list --json | check_conflicts
 fi
 if "$replace_connection" && ! "$init_db_only"; then
   # Do not change a retained database policy if the official install fails.

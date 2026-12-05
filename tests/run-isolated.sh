@@ -31,13 +31,11 @@ test_args=(
     -e KNOWLEDGE_SUITE_ISOLATED_TEST=1 -e PYTHONDONTWRITEBYTECODE=1
     --mount "type=bind,source=$wheel,target=/wheel/$(basename -- "$wheel"),readonly"
     --mount "type=bind,source=$here/tests,target=/suite-tests,readonly"
-    --mount "type=bind,source=$here/tools,target=/suite-tools,readonly"
     --mount "type=bind,source=$here/install.sh,target=/suite-installer/install.sh,readonly"
-    --mount "type=bind,source=$here/docs,target=/suite-installer/docs,readonly"
-    --mount "type=bind,source=$here/config.example.yaml,target=/suite-install/config.example.yaml,readonly"
+    --mount "type=bind,source=$here/README.md,target=/suite-install/README.md,readonly"
     --workdir /tmp --entrypoint bash
 )
 docker run "${test_args[@]}" "$image" -ec '
-    bash /suite-tools/install-wheel-only.sh
+    bash /suite-tests/install-wheel-only.sh
     exec /app/backend/.venv/bin/python -m pytest -p no:cacheprovider -q --tb=short /suite-tests
 '

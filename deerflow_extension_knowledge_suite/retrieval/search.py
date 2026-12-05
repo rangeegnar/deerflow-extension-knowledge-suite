@@ -11,7 +11,7 @@ from deerflow.knowledge_scope import execution_scope
 
 from .catalog import _Dataset, _items
 from .config import native_id
-from .rerank import RerankedRetrievalResult, diagnostic
+from .rerank import RerankedRetrievalResult, RerankSettings, diagnostic
 
 _DOCUMENT_CONCURRENCY = 4
 _MAX_SEARCH_HITS = 100
@@ -75,13 +75,21 @@ class Search:
         tenant_catalog = self.settings.use_platform_catalog
         rerank = self.settings.rerank
 
-        def configured(dataset):
-            return rerank is not None and (dataset.binding.connection_id == rerank.connection_id and dataset.binding.space.tenant_id == rerank.tenant_id)
+        legacy = rerank if isinstance(rerank, RerankSettings) else None
+
+        def rerank_enabled(dataset):
+            # The boolean switch uses the connection already admitted for this
+            # library; the old mapping still opts in only its explicit target.
+            return rerank is True or (
+                legacy is not None
+                and dataset.binding.connection_id == legacy.connection_id
+                and dataset.binding.space.tenant_id == legacy.tenant_id
+            )
 
         # Scores from the reranker and recall are not comparable across libraries.
         # With opt-in reorder by per-library position, not score; preserve native
         # order within each library and admit every selected library as before.
-        use_native_order = any(configured(datasets[dataset_id]) for dataset_id in selected)
+        use_native_order = any(rerank_enabled(datasets[dataset_id]) for dataset_id in selected)
         positioned: list[tuple[int, int, RetrievalHit]] = []
         diagnostic_rows: list[dict[str, Any]] = []
         outcomes: set[str] = set()
@@ -98,11 +106,11 @@ class Search:
             # would also widen retrieval through its union semantics.
             if dataset_id in filters:
                 body["knowledge_ids"] = filters[dataset_id]
-            if rerank is not None and configured(ds):
-                body["rerank"] = rerank.request(self.settings.match_count)
+            if rerank_enabled(ds):
+                body["rerank"] = legacy.request(self.settings.match_count) if legacy else {"enabled": True}
             payload = await self._request(ds.binding, "POST", f"/api/v1/knowledge-bases/{ds.native_id}/hybrid-search", json=body)
-            if rerank is not None and "rerank" in body:
-                row = diagnostic(payload, dataset_id, rerank.model_id)
+            if "rerank" in body:
+                row = diagnostic(payload, dataset_id, legacy.model_id if legacy else None)
                 outcomes.add(row["outcome"])
                 all_applied = all_applied and row["applied"]
                 diagnostic_total += 1

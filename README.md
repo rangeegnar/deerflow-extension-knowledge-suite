@@ -1,33 +1,103 @@
 # 知识中心套件 / DeerFlow Knowledge Suite
 
-一个 Python 包、一条插件配置、一个安装入口。套件内有四层：WeKnora 管理适配、PostgreSQL 状态与权限/API、知识中心页面、聊天检索。安装不依赖原来的四个扩展；WeKnora 本身仍是独立服务。继承原有 WeKnora v0.8.3 接口，不迁移库或文档，不重新生成库、文件或检索范围 ID。
+**这是一个把 [WeKnora](https://github.com/Tencent/WeKnora) 知识库接入 [DeerFlow](https://github.com/bytedance/deer-flow) 的扩展。** 在「扩展 → 知识中心」管理 WeKnora 的库、文档和模型，在聊天中选择要检索的知识范围。不用在两个界面之间切换。WeKnora 仍负责存储、解析和检索文档；插件只用一张 PostgreSQL 表保存连接与权限策略。
 
-Independent extension for [DeerFlow](https://github.com/bytedance/deer-flow) and [WeKnora](https://github.com/Tencent/WeKnora): a knowledge-center UI, model management, and scoped chat retrieval.
+### 支持的功能
 
-## 一键安装
+- **知识库管理**：**管理员**可新建、编辑和删除知识库，配置 RAG / Wiki 索引、模型绑定和分块设置。**用户**可浏览获准访问的知识库。
+- **文档与解析**：**管理员**可批量上传文件或文件夹，录入和编辑手工文档，管理标签、查看解析进度，并在适用时取消或重新解析。**用户**可浏览获准访问的文档，查看文档分块和标签。
+- **Wiki 与图谱**：**管理员**可编辑 Wiki 页面、管理目录、查看和恢复历史版本，以及执行 Wiki 维护。**用户**可在已启用 Wiki 且获准访问的知识库中浏览页面、目录和图谱。
+- **模型管理**：**管理员**可新建、编辑和删除文本、向量及重排模型，测试连接和更新模型的 API Key。
+- **检索设置**：**管理员**可配置 WeKnora 空间的向量和关键词召回、混合排序融合、默认重排模型及重排阈值。**用户**可按当前检索策略查询获准访问的知识库。
+- **聊天检索**：**管理员和用户**可在聊天中选择全部获准访问的知识库、指定知识库或文档，也可以关闭本次聊天的知识库检索。
 
-本仓库是 DeerFlow 扩展，不包含 DeerFlow 或 WeKnora 服务。已验证 Python 3.12、DeerFlow harness 2.3.0-dev / 扩展 API 0.2.13、WeKnora v0.8.3 兼容接口和 PostgreSQL 16。其他宿主/服务版本未逐一验收。
+## 安装与启用
 
-- 已有知识平台：继续使用原 PostgreSQL 状态和 WeKnora 连接，不需要复制数据。
-- 全新知识平台：按 [PostgreSQL / WeKnora 初始化](docs/postgresql.md) 配置空库和只读连接。
+准备好 DeerFlow、WeKnora、PostgreSQL 和 `uv`。已验证 Python 3.12、DeerFlow harness 2.3.0-dev / 扩展 API 0.2.13、WeKnora v0.8.3 兼容接口和 PostgreSQL 16。
 
-准备好目标 DeerFlow checkout 的 `config.yaml` 和 `uv`，在安装终端与 Gateway 运行环境配置同一个 `KNOWLEDGE_PLATFORM_DATABASE_URL`。克隆本扩展后，**在本扩展仓库根目录**运行：
+### 1. 安装扩展
+
+从 DeerFlow 仓库根目录执行。正在从旧插件切换时，先按[兼容切换与配置](#兼容切换与配置)备份并停用旧插件。
 
 ```bash
-DEER_FLOW_PROJECT_ROOT=/absolute/path/to/your/deer-flow bash ./install.sh
+# 将开源插件下载到 DeerFlow 的 examples/ 目录。
+git clone https://github.com/rangeegnar/deerflow-extension-knowledge-suite.git examples/deerflow-extension-knowledge-suite
+
+# 进入 backend/，用 DeerFlow 扩展管理器安装。
+cd backend
+uv run --frozen --no-group extensions deerflow extensions install \
+  ../examples/deerflow-extension-knowledge-suite --yes --required
+
+# 返回 DeerFlow 仓库根目录。
+cd ..
 ```
 
-如果把本扩展整个放进目标 checkout 的 `examples/`，也可以在目标根目录执行 `bash examples/deerflow-extension-knowledge-suite/install.sh`。
+### 2. 配置 WeKnora（首次部署按需初始化）
 
-脚本调用官方扩展管理器保存源码快照、更新目标锁文件和配置，并启用 `knowledge-suite`。默认不会启动服务、初始化数据库、部署 WeKnora、停用旧插件或修改聊天工具。首次安装可加 `--init-db` [建表并登记只读连接](docs/postgresql.md#2-初始化-schema-和登记连接)；已安装的实例用 `--init-db-only`，不需要重装。配置 `WEKNORA_TENANT_ID` 与 `WEKNORA_BASE_URL` 后，初始化会登记空策略中的连接，不覆盖已有记录。可选 `--runtime-role deerflow` 会在初始化时给指定运行账号授予所需的最小表权限；不传则不授权。目标仍启用任一个旧知识扩展时，脚本停止并列出冲突。目标配置路径仍遵循 `DEER_FLOW_CONFIG_PATH`。
+#### 环境变量
+
+将下面几项加入 DeerFlow 的部署 `.env` 或 Gateway 运行环境。换成实际的 WeKnora 地址、空间数字 ID 和 API Key。`${DATABASE_URL}` 复用 DeerFlow 的 PostgreSQL 连接；如果使用独立数据库，改填该库的连接串。
+
+```dotenv
+WEKNORA_BASE_URL=http://weknora-api:8080
+KNOWLEDGE_PLATFORM_DATABASE_URL=${DATABASE_URL}
+WEKNORA_TENANT_ID=your-weknora-tenant-id
+WEKNORA_USER_KEY=your-weknora-user-key
+WEKNORA_ADMIN_KEY=your-weknora-admin-key
+```
+
+#### 插件配置
+
+把下面的片段合并到 DeerFlow 的 `config.yaml`。使用安装后已有的 `knowledge-suite` 条目，并合并 `knowledge_base` 和 `tools`。只做浏览和检索时，将 `management_enabled` 设为 `false`，管理 Key 可以留空。
+
+```yaml
+# Example fragment. Keep the other existing plugin entries and chat settings.
+# On a migration, first disable the four legacy plugins while retaining their
+# configuration. Copy only the old weknora config mapping under retrieval.
+plugins:
+  - name: knowledge-suite
+    package: deerflow-extension-knowledge-suite
+    use: deerflow_extension_knowledge_suite:install
+    enabled: true
+    required: true
+    config:
+      # An explicit opt-in; still subject to host roles, PostgreSQL per-connection
+      # settings, and separate WeKnora read/management credentials.
+      management_enabled: true
+      retrieval:
+        use_platform_catalog: true
+        match_count: 8
+        # Omit this setting or set it to false to turn reranking off.
+        rerank: true
+
+# Keep your existing knowledge_base entry, or ensure at least these keys:
+knowledge_base:
+  enabled: true
+  scope_selection_enabled: true
+
+# Merge this entry with existing tools; don't add a second knowledge_search.
+tools:
+  - name: knowledge_search
+    group: knowledge
+    use: deerflow.knowledge.tools:knowledge_search_tool
+    provider: weknora
+```
+
+已有连接的部署继续使用原配置。首次部署还没有表或连接时，按[数据库文档](deerflow_extension_knowledge_suite/platform/migrations/postgresql.md#2-初始化-schema-和登记连接)用 `install.sh --init-db-only` 建表并登记连接；安装扩展已经在上一步完成。
+
+### 3. 重启 Gateway
+
+Docker 部署沿用原来的 Compose 项目、环境文件和配置文件，将子命令换成 `up -d --build --no-deps gateway`，让 Gateway 镜像包含刚安装的插件。直接运行 Gateway 的部署，按原方式重启即可。
+
+启动后，打开 **扩展 → 知识中心**，确认能看到 WeKnora 的知识库。
 
 ## 兼容切换与配置
 
-1. 备份目标 `config.yaml`，记录旧 `weknora` 的 `config`，再停用原 `knowledge-center`、`knowledge-platform`、`knowledge-management`、`weknora`（若存在）。不要同时启用新旧插件。
-2. 执行安装脚本。对照 [config.example.yaml](config.example.yaml) **合并**配置，不要覆盖整个配置文件。将旧 `weknora.config` 的**内容**原样移入新条目的 `config.retrieval`，包括已配置的检索数量、旧 `spaces` 模式或已有重排设置。新条目不写 `retrieval` 时默认使用 PostgreSQL 平台目录；不要把旧 `spaces` 和 `use_platform_catalog: true` 混用。
+1. 备份目标 `config.yaml`，记录旧 `weknora` 的 `config`，再停用原 `knowledge-center`、`knowledge-platform`、`knowledge-management`、`weknora`。
+2. 执行安装脚本。对照 [插件配置示例](#插件配置) **合并**配置，不要覆盖整个配置文件。将旧 `weknora.config` 的**内容**原样移入新条目的 `config.retrieval`，包括已配置的检索数量、旧 `spaces` 模式或已有重排设置。新条目不写 `retrieval` 时默认使用 PostgreSQL 平台目录；不要把旧 `spaces` 和 `use_platform_catalog: true` 混用。
 3. 原先有管理授权且需要上传、模型管理或变更检索设置时，显式设置 `management_enabled: true`。这不替代宿主管理员身份、原有两个插件权限命名空间、数据库里的管理开关或管理凭据。未开启时知识中心不显示这些管理入口，相关 API 不执行上游管理调用；原平台策略 API 仍受原来的平台权限约束。
 4. 原聊天配置继续使用 `knowledge_search`、`provider: weknora` 和 `knowledge_base.scope_selection_enabled`。首次配置且没有这些项时，合并示例中的 `knowledge_base` 与 `tools` 项（不要重复定义同名工具）。配置后由操作者在自己的目标实例上重启 Gateway。
-5. 在 **扩展 → 知识中心** 验证库、文档分块和图谱；在聊天的 **知识库范围** 分别试一次全部允许库、指定库/文件以及关闭。租户重排仍使用原生策略；仅配置模型不代表实际生效，应检查受控查询的原生 rerank 响应与结果顺序。
+5. 在 **扩展 → 知识中心** 验证库、文档分块和图谱；在聊天的 **知识库范围** 分别试一次全部允许库、指定库/文件以及关闭。设 `retrieval.rerank: true` 开启重排，连接和空间沿用 PostgreSQL 中已登记的配置。WeKnora 选择该空间的重排模型；没有模型时按普通检索顺序返回。省略此项或设为 `false` 即关闭。
 
 对外继续使用 `knowledge-center`、`knowledge-center.v1`、`library`、`/api/extensions/knowledge-platform` 和原有权限命名空间；无需搬迁 PostgreSQL 状态或重建已保存的库/文件范围。
 
@@ -41,9 +111,66 @@ DEER_FLOW_PROJECT_ROOT=/absolute/path/to/your/deer-flow bash ./install.sh
 
 正常卸载（`make extension-remove NAME=knowledge-suite`）也保留 PostgreSQL 连接策略。
 如果重装 WeKnora 后空间 ID 或地址变了，先更新目标 DeerFlow 的 `.env`，再用
-[`--init-db --replace-connection` 重装套件](docs/postgresql.md#重装时刷新单连接)。
+[`--init-db --replace-connection` 重装套件](deerflow_extension_knowledge_suite/platform/migrations/postgresql.md#重装时刷新单连接)。
 已安装只想改连接时改用 `--init-db-only --replace-connection`。两种操作都不删表。
 这个流程管理一条共享的 WeKnora 连接；多个管理员和多个知识库可以使用同一个空间。
+
+### 文档上传上限（Docker 部署）
+
+知识中心的单文件上限取入口反向代理、插件和 WeKnora 上限中的最小值。本版本插件允许每个文件最多 **50 MiB**（未包含这次调整的旧版仍是 **16 MiB**）。使用 DeerFlow 官方 Docker Nginx 配置、且未为该上传路由单独设限时，请求走通用的 `/api/` 路由，受 [Nginx 默认的 1 MiB 请求体上限](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size) 约束。超过后，Nginx 会直接返回 HTTP 413，请求不会到达插件或 WeKnora。
+
+直接修改 DeerFlow 仓库里的 `docker/nginx/nginx.conf`。在 `server { … }` 内、通用的 `location /api/ { … }` 前添加下面这段；如果同一路由已经有单独的规则，只修改其中的 `client_max_body_size`，不要重复添加。不要改整个 `/api/` 的上限，这条规则只影响知识中心上传。
+
+```nginx
+location ~ ^/api/extensions/knowledge-platform/spaces/tenant/resources/[A-Za-z0-9_-]+/files$ {
+    proxy_pass http://$gateway_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    client_max_body_size 50m;
+    proxy_request_buffering off;
+    proxy_read_timeout 600s;
+}
+```
+
+保存后，沿用部署时的 Compose 参数（项目名、环境文件和各个配置文件），将子命令换为 `up -d --no-deps --no-build --force-recreate nginx`，只重建 Nginx 容器，让它重新加载宿主机上的模板。然后运行 `docker exec deer-flow-nginx nginx -t` 检查配置，不需要重建 Gateway 镜像。
+
+同时确认 WeKnora 的 `MAX_FILE_SIZE_MB` 不小于 50。安装脚本不会修改 Nginx；如果仍部署旧版插件，只调 Nginx 也无法超过 16 MiB。
+
+## 设计思路
+
+### 将原有四个扩展整合成一个套件
+
+DeerFlow 原有的四个知识扩展按职责拆分，每个扩展解决其中一环：
+
+| 原有扩展 | 负责什么 |
+| --- | --- |
+| [`knowledge-center`](https://github.com/bytedance/deer-flow/tree/main/examples/deerflow-extension-knowledge-center) | 提供知识中心页面，调用平台和管理 API，让用户在界面里选择资源、录入文档和查看处理状态。 |
+| [`knowledge-platform`](https://github.com/bytedance/deer-flow/tree/main/examples/deerflow-extension-knowledge-platform) | 管理连接、逻辑空间、成员和资源共享规则，决定谁能使用哪些资源。 |
+| [`knowledge-management`](https://github.com/bytedance/deer-flow/tree/main/examples/deerflow-extension-knowledge-management) | 提供文档录入和上传、解析状态查询、重新解析和取消等管理接口，实际处理交给 WeKnora。 |
+| [`weknora`](https://github.com/bytedance/deer-flow/tree/main/examples/deerflow-extension-weknora) | 提供聊天里的只读检索，接入 DeerFlow 的知识库和文档范围选择以及引用展示。 |
+
+这种拆分让每层可以独立演进。要让同一个 WeKnora 空间同时支持知识中心和聊天检索，则需要把对应的扩展分别装好，再对齐连接、凭据和权限。本套件保留这四层的分工，用一个安装入口把它们接到同一条 WeKnora 连接上。
+
+### 参考 DeerFlow 的 Skills 和模型管理方式
+
+这里借鉴的是 DeerFlow 对**共享技能和模型的管理方式**：管理员负责准备和维护共享资源，用户在使用时选择自己有权访问的资源。知识库也按这个方式组织：管理员统一维护共享空间里的知识库、文档和检索设置；用户浏览获准访问的内容，在聊天里按需选择知识库或文档。
+
+例如，管理员更新一份团队手册后，用户在聊天里选中该手册所在的知识库，就能检索其已完成索引的内容。管理员维护的是团队共享资源，用户选择的是自己的检索范围。
+
+### 通过 Gateway 路由对接 WeKnora
+
+插件的主要工作是把 DeerFlow 的界面操作和聊天检索接到 WeKnora API 上。请求先到 DeerFlow Gateway，由插件检查当前用户的身份、资源范围和操作权限，再选择对应的 API Key，把请求转给 WeKnora，并将上游结果转换为页面数据或聊天引用。
+
+以文档上传为例：管理员在 DeerFlow 提交文件，Gateway 把文件转交给 WeKnora，后续解析和索引由 WeKnora 完成；知识中心再通过接口读取进度和结果。两个界面使用同一套 WeKnora 数据：在其中一个界面保存的修改，另一个界面重新读取时会看到。同步来自**共用同一数据源**，PostgreSQL 只保存连接与权限策略。
+
+### 使用两把 WeKnora API Key 分开
+
+- **`WEKNORA_USER_KEY`（读取 Key）**：只授予浏览和检索所需的权限。读取知识库、文档和聊天检索走这把 Key，不会因为调用者是 DeerFlow 管理员就改用管理 Key。
+- **`WEKNORA_ADMIN_KEY`（管理 Key）**：只在启用管理功能时配置，供已授权的 DeerFlow 管理员上传、修改或删除内容，以及管理模型和检索参数。管理操作还须通过 DeerFlow 的权限检查、插件与连接的管理开关，以及 WeKnora 对此 Key 的授权。
+
 
 ## 验证
 
@@ -54,4 +181,4 @@ DEER_FLOW_PROJECT_ROOT=/absolute/path/to/your/deer-flow bash ./install.sh
 
 ## 许可
 
-[MIT](LICENSE)。本套件继承了 DeerFlow 扩展代码及其版权声明。WeKnora 是外部上游服务。
+[MIT](LICENSE)。本套件继承了 DeerFlow 扩展代码及其版权声明。

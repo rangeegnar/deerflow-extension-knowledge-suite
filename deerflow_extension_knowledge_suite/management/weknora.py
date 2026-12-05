@@ -15,11 +15,9 @@ from typing import Literal
 import httpx
 from pydantic import AnyHttpUrl, Field, field_validator, model_validator
 
-from .contracts import Capabilities, IngestRequest, ManagementContext, ManagementCredentialUnavailable, Model, Operation, ParseAlreadyFinished, ProcessingOptions, ProcessingResult
+from .contracts import DOCUMENT_UPLOAD_MAX_BYTES, Capabilities, IngestRequest, ManagementContext, ManagementCredentialUnavailable, Model, Operation, ParseAlreadyFinished, ProcessingOptions, ProcessingResult
 
 logger = logging.getLogger(__name__)
-
-MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 
 
 def resource_id(value: object) -> str:
@@ -232,7 +230,7 @@ class WeKnoraManagement:
 
     async def upload(self, context: ManagementContext, connection: str, base: str, filename: str, content: bytes, options: ProcessingOptions) -> ProcessingResult:
         conn = self._authorize(context, connection, base, "upload")
-        if not content or len(content) > MAX_UPLOAD_BYTES or not filename or len(filename) > 255 or any(c in '/\\"' or ord(c) < 32 or ord(c) == 127 for c in filename) or filename in {".", ".."}:
+        if not content or len(content) > DOCUMENT_UPLOAD_MAX_BYTES or not filename or len(filename) > 255 or any(c in '/\\"' or ord(c) < 32 or ord(c) == 127 for c in filename) or filename in {".", ".."}:
             raise ValueError("Invalid file name or upload size")
         config = self._options(options, await self._base(conn, base))
         data = await self._request(conn, "POST", f"/api/v1/knowledge-bases/{base}/knowledge/file", files={"file": (filename, content, "application/octet-stream")}, data={"process_config": json.dumps(config)})

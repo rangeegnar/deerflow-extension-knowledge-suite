@@ -1,6 +1,7 @@
 """Real host loader registration for the complete distribution."""
 
 import importlib.metadata
+import re
 from pathlib import Path
 
 import yaml
@@ -61,12 +62,35 @@ def test_installed_metadata_has_a_single_entry_and_no_legacy_dependency():
     assert not any(requirement.lower().startswith(LEGACY) for requirement in package.requires)
 
 
+def readme_example(heading: str, language: str) -> str:
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    if not readme.is_file():
+        readme = Path("/suite-install/README.md")
+    marker = f"\n#### {heading}\n"
+    text = readme.read_text(encoding="utf-8")
+    assert text.count(marker) == 1, f"Missing README example: {heading}"
+    section = re.split(r"(?m)^#{2,4} ", text.split(marker, 1)[1], maxsplit=1)[0]
+    match = re.search(rf"(?ms)^```{language}\n(.*?)^```$", section)
+    assert match is not None, f"Missing {language} block under {heading}"
+    return match.group(1)
+
+
+def test_readme_documents_environment_placeholders():
+    example = readme_example("环境变量", "dotenv")
+    values = dict(line.split("=", 1) for line in example.splitlines() if line and not line.startswith("#"))
+    assert values == {
+        "WEKNORA_BASE_URL": "http://weknora-api:8080",
+        "KNOWLEDGE_PLATFORM_DATABASE_URL": "${DATABASE_URL}",
+        "WEKNORA_TENANT_ID": "your-weknora-tenant-id",
+        "WEKNORA_USER_KEY": "your-weknora-user-key",
+        "WEKNORA_ADMIN_KEY": "your-weknora-admin-key",
+    }
+
+
 def test_sample_config_resolves_the_installed_chat_provider(monkeypatch):
     monkeypatch.setenv("KNOWLEDGE_PLATFORM_DATABASE_URL", "postgresql://test.invalid/suite")
-    config = Path(__file__).resolve().parents[1] / "config.example.yaml"
-    if not config.is_file():
-        config = Path("/suite-install/config.example.yaml")
-    app_config = AppConfig.model_validate({"sandbox": {"use": "deerflow.sandbox.local:LocalSandboxProvider"}, **yaml.safe_load(config.read_text())})
+    config = yaml.safe_load(readme_example("插件配置", "yaml"))
+    app_config = AppConfig.model_validate({"sandbox": {"use": "deerflow.sandbox.local:LocalSandboxProvider"}, **config})
     (spec,) = app_config.plugins
     loaded, diagnostics = load_extensions([spec])
     assert not diagnostics

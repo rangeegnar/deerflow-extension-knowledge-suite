@@ -8,7 +8,7 @@ from deerflow_extension_api.auth import arequire_plugin_management
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import ValidationError
 
-from deerflow_extension_knowledge_suite.management.contracts import IngestRequest, ManagementCredentialUnavailable, ParseAlreadyFinished, ProcessingOptions
+from deerflow_extension_knowledge_suite.management.contracts import DOCUMENT_UPLOAD_MAX_BYTES, IngestRequest, ManagementCredentialUnavailable, ParseAlreadyFinished, ProcessingOptions
 
 from .models import GrantUpdate, ResourceBinding, Update
 from .postgres import StorageUnavailable
@@ -217,7 +217,7 @@ def build_router(platform, *, management_enabled: bool):
             options = ProcessingOptions.model_validate_json(request.headers.get("x-processing-options", "{}"))
         except ValidationError:
             raise HTTPException(422, "Invalid processing options") from None
-        data = await bounded(request, 16 * 1024 * 1024)
+        data = await bounded(request, DOCUMENT_UPLOAD_MAX_BYTES)
         return await invoke(platform.invoke(caller, space, resource, "upload", options, filename=filename, content=data))
 
     @router.get(prefix + "/documents/{document}")

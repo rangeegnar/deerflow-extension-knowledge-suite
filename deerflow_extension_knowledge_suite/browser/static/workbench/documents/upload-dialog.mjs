@@ -1,5 +1,5 @@
 /** File/folder picker and native-style upload review. All operations stay on the scoped Gateway. */
-import { uploadProcessing, submitUploadBatch, validateUploadFiles } from "./upload-batch.mjs";
+import { MAX_UPLOAD_MIB, uploadProcessing, submitUploadBatch, validateUploadFiles } from "./upload-batch.mjs";
 
 export function mountUploadDialog(u, { kind, trigger, uploadPath, tagPath, readCapabilities, readTags, writeBatch, onSubmitted = () => {} }) {
   const { el, t, button, field, listen, api } = u;
@@ -193,7 +193,7 @@ export function mountUploadDialog(u, { kind, trigger, uploadPath, tagPath, readC
       empty:t("Select at least one file.","请至少选择一个文件。"),
       "too-many":t("Upload up to 50 files at a time. Remove files or split the batch.","每批最多上传 50 个文件，请移除部分文件或分批选择。"),
       name:t("This filename cannot be uploaded; remove it or rename it first.","这个文件名不受支持，请先移除或重命名。"),
-      size:t("Every file must be non-empty and at most 16 MiB.","单个文件须非空且不超过 16 MiB。"),
+      size:t(`Every file must be non-empty and at most ${MAX_UPLOAD_MIB} MiB.`,`单个文件须非空且不超过 ${MAX_UPLOAD_MIB} MiB。`),
       duplicate:t("Duplicate filenames cannot be sent to the same root in one batch.","存在同名文件；同一批不能将同名文件上传到知识库根目录。"),
     })[problem.code];
     return message+(problem.file?.name ? " "+problem.file.name : "");

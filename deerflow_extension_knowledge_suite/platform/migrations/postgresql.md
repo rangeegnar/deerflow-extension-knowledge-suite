@@ -4,7 +4,7 @@
 
 ## 1. 配置环境变量
 
-把 [env.example](../env.example) 中的五个变量加入**目标 DeerFlow checkout 的私有 .env 或 Gateway 运行环境**，并替换占位值。不要在本扩展源码目录新建 .env 文件：官方扩展管理器会拒绝包含此类文件的安装源。实际 .env 不提交到 Git。
+把 [README 的环境变量示例](../../../README.md#环境变量) 中的五个变量加入**目标 DeerFlow checkout 的私有 .env 或 Gateway 运行环境**，并替换占位值。不要在本扩展源码目录新建 .env 文件：官方扩展管理器会拒绝包含此类文件的安装源。实际 .env 不提交到 Git。
 
 | 变量 | 用途 |
 | --- | --- |
@@ -89,7 +89,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 # 仅对尚未登记连接的空策略执行。
 psql -X -v ON_ERROR_STOP=1 \
   -v tenant_id="$WEKNORA_TENANT_ID" -v base_url="$WEKNORA_BASE_URL" -v management_enabled=false \
-  -f docs/seed-weknora-connection.sql
+  -f deerflow_extension_knowledge_suite/platform/migrations/seed-weknora-connection.sql
 ```
 
 如果首次登记就需要管理功能，可以**手动**把登记命令里的 `management_enabled=false` 改为 `true`，同时配置 DeerFlow 的 `config.management_enabled: true`，并为管理 Key 授予所需的上游权限。已登记为只读的连接应由管理员修改现有策略；重复初始化不会切换权限。

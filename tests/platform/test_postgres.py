@@ -41,6 +41,15 @@ def _table_names(conn):
     return [row[0] for row in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'knowledge_platform' ORDER BY tablename")]
 
 
+def test_migration_directory_packages_initial_sql_connection_helpers_and_guide():
+    module = importlib.import_module("deerflow_extension_knowledge_suite.platform.postgres")
+    directory = Path(module.__file__).with_name("migrations")
+    assert sorted(path.name for path in directory.glob("*.sql")) == [
+        "001_initial.sql", "replace-weknora-connection.sql", "seed-weknora-connection.sql"
+    ]
+    assert (directory / "postgresql.md").is_file()
+
+
 def test_fresh_schema_has_a_single_state_table_and_tenant_seed(database):
     _, store = repo(database)
     with psycopg.connect(database) as conn:
@@ -89,35 +98,6 @@ def test_concurrent_compare_and_swap_has_one_winner(database):
     assert state.read().document == {"connections": [{"id": winner[0]}]}
 
 
-def test_upgrade_is_idempotent_and_preserves_state_and_unrelated_tables(database):
-    _, state = repo(database)
-    before = {"authorization_mode": "explicit", "connections": [{"id": "legacy"}]}
-    with psycopg.connect(database) as conn:
-        conn.execute("UPDATE knowledge_platform.state SET revision = 5, document = %s", ('{"authorization_mode":"explicit","connections":[{"id":"legacy"}]}',))
-        conn.execute("CREATE TABLE IF NOT EXISTS knowledge_platform.audit_log (revision bigint PRIMARY KEY)")
-        conn.execute("CREATE TABLE knowledge_platform.unrelated_marker (id bigint PRIMARY KEY)")
-        conn.execute("INSERT INTO knowledge_platform.unrelated_marker VALUES (7)")
-        conn.execute(migration("002_remove_audit_log.sql"))
-        conn.execute(migration("002_remove_audit_log.sql"))
-        assert _table_names(conn) == ["state", "unrelated_marker"]
-        assert conn.execute("SELECT id FROM knowledge_platform.unrelated_marker").fetchone() == (7,)
-    snapshot = state.read()
-    assert snapshot.revision == 5
-    assert snapshot.document == before
-
-
-def test_upgrade_refuses_to_remove_dependent_objects(database):
-    repo(database)
-    with psycopg.connect(database) as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS knowledge_platform.audit_log (revision bigint PRIMARY KEY)")
-        conn.execute("CREATE VIEW knowledge_platform.audit_reader AS SELECT revision FROM knowledge_platform.audit_log")
-    with pytest.raises(psycopg.errors.DependentObjectsStillExist), psycopg.connect(database) as conn:
-        conn.execute(migration("002_remove_audit_log.sql"))
-    with psycopg.connect(database) as conn:
-        assert _table_names(conn) == ["audit_log", "state"]
-        assert conn.execute("SELECT revision FROM knowledge_platform.audit_reader").fetchall() == []
-
-
 def test_runtime_role_can_replace_without_schema_ddl_privileges(database):
     module, _ = repo(database)
     with psycopg.connect(database) as conn:
@@ -134,11 +114,8 @@ def test_runtime_role_can_replace_without_schema_ddl_privileges(database):
 
 
 def _refresh_weknora(conn, tenant_id, base_url):
-    path = Path(__file__).resolve().parents[2] / "docs/replace-weknora-connection.sql"
-    if not path.parent.is_dir():
-        path = Path("/suite-installer/docs") / path.name
     # The installer uses psql's quoted variables; send equivalent literals via psycopg.
-    statement = path.read_text()
+    statement = migration("replace-weknora-connection.sql")
     for name, value in {"tenant_id": tenant_id, "base_url": base_url}.items():
         statement = statement.replace(f":'{name}'", sql.Literal(value).as_string(conn))
     conn.execute(statement)

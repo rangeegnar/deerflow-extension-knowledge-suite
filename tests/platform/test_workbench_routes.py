@@ -80,6 +80,11 @@ def harness(monkeypatch):
                 state["writes"].append(payload)
                 state["library"]["summary_model_id"] = payload["llmModelId"]
                 data = {}
+        elif path == "/api/v1/knowledge-bases/managed/knowledge/file":
+            assert request.method == "POST"
+            assert request.headers["content-type"].startswith("multipart/form-data;")
+            state["uploaded_bytes"] = request.content.count(b"\0")
+            data = {"id": "upload-fixture", "knowledge_base_id": "managed", "parse_status": "pending"}
         elif path == "/api/v1/knowledge/manual/d1":
             state["writes"].append(json.loads(request.content))
             data = {"id": "d1", "type": "manual", "tenant_id": 10000, "knowledge_base_id": "managed"}
@@ -157,6 +162,21 @@ def harness(monkeypatch):
     app = FastAPI()
     app.include_router(router.build_router(Platform(Store(), transport=httpx.MockTransport(upstream)), management_enabled=True))
     return TestClient(app), state
+
+
+def test_workbench_upload_forwards_50_mib_and_rejects_one_more_byte(harness):
+    client, state = harness
+    path = f"{D}/spaces/tenant/resources/{KB}/files?filename=boundary.txt"
+    headers = {**A, "Content-Type": "application/octet-stream"}
+    limit = 50 * 1024 * 1024
+    payload = bytes(limit + 1)
+    ok = client.post(path, headers=headers, content=payload[:-1])
+    assert ok.status_code == 202
+    assert state["uploaded_bytes"] == limit
+    calls = list(state["calls"])
+    rejected = client.post(path, headers=headers, content=payload)
+    assert rejected.status_code == 413
+    assert state["calls"] == calls
 
 
 def test_library_viewer_admission_and_ordinary_document_projection(harness):

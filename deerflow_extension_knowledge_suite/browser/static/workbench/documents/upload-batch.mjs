@@ -2,7 +2,8 @@
 import { definiteWriteRejection, enc } from "../shared/transport.mjs";
 
 const FILE_LIMIT = 50;
-const MAX_BYTES = 16 * 1024 * 1024;
+export const MAX_UPLOAD_MIB = 50;
+const MAX_BYTES = MAX_UPLOAD_MIB * 1024 * 1024;
 const parsingConfirmed = new Set(["queued", "running", "completed"]);
 const DIGITS = /^[0-9]+$/;
 const NATIVE_ID = /[^A-Za-z0-9_-]/;

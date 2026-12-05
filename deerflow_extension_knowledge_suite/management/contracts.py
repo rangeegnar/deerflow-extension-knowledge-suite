@@ -10,6 +10,9 @@ from typing import Literal, Protocol
 from deerflow_extension_api.auth import ExtensionPrincipal
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
+# Per-file limit used by the Knowledge Center and WeKnora multipart adapter.
+DOCUMENT_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+
 Operation = Literal["capabilities", "status", "upload", "url", "manual", "reprocess", "cancel"]
 
 

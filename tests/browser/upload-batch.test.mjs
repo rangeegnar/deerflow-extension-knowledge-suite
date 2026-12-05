@@ -5,7 +5,7 @@ import { submitUploadBatch, uploadProcessing, validateUploadFiles } from "../../
 const UPLOAD="/spaces/tenant/resources/alpha/files";
 const TAG=id=>"/libraries/alpha/documents/"+id+"/tags";
 const file=name=>new File(["fixture"],name,{type:"text/plain"});
-const maxSize=16*1024*1024;
+const maxSize=50*1024*1024;
 const files=()=>[file("文档 #1.md"),file("second.md"),file("third.md")];
 
 test("validates a whole 50-file root batch and rejects path names or invalid sizes before network admission",()=>{
