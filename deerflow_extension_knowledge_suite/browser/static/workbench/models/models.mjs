@@ -731,6 +731,7 @@ export function mountModels(panel, u, signal, task) {
         t("Testing the draft connection…", "正在测试草稿连接…");
       const version = draftRevision, testedBinding = bindingKey();
       const stillCurrent = () => !dialog.signal.aborted && draftRevision === version && bindingKey() === testedBinding;
+      const failed = t("Connection failed", "连接失败");
       try {
         const probe = saved ? api(keyPath(model.id) + "/test", { method: "POST", signal: dialog.signal }) :
           api("/models/tests/" + testKinds[type.value], { method: "POST", signal: dialog.signal, data: {
@@ -748,32 +749,12 @@ export function mountModels(panel, u, signal, task) {
         const available = res?.available;
         const dimension = res?.dimension;
         const expected = saved ? p.embedding_parameters?.dimension : num(dim);
-        if (available === true && type.value === "Embedding" && Number.isInteger(dimension) && dimension > 0 &&
-            Number.isInteger(expected) && expected > 0 && dimension !== expected) {
-          result.textContent = t("The provider responded, but returned dimension ", "厂商已响应，但返回的向量维度为 ") + dimension +
-            t("; expected ", "，预期为 ") + expected + t(".", "。");
-          return;
-        }
-        const failure = saved
-          ? t("WeKnora could not verify the saved connection. Check the saved credentials, model protocol and provider status.",
-            "WeKnora 未能验证已保存的连接，请检查已存凭据、模型协议和厂商状态。")
-          : f.parameters?.api_key
-            ? t("WeKnora could not verify this draft. Check the supplied credentials and provider protocol.",
-              "WeKnora 未能验证此草稿，请检查本次填写的凭据和厂商协议。")
-            : t("WeKnora could not verify this draft. No credentials were sent with the draft.",
-              "WeKnora 未能验证此草稿；本次草稿测试未发送凭据。");
-        const success = type.value === "KnowledgeQA"
-          ? t("WeKnora reports the endpoint is reachable, but protocol compatibility is not confirmed.",
-            "WeKnora 报告端点可达，但尚未确认模型协议兼容。")
-          : t("Connection verified.", "连接验证通过。");
-        result.textContent = (available === true ? success :
-          available === false ? failure : t("No confirmed connection result.", "未返回可确认的连接结果。"))
-          + (available === true && Number.isInteger(dimension) ? " " + t("Dimension: ", "实际维度：") + dimension : "");
-      } catch (cause) {
-        if (stillCurrent()) {
-          result.textContent = "";
-          throw cause;
-        }
+        const wrongDimension = type.value === "Embedding" && Number.isInteger(dimension) && dimension > 0 &&
+          Number.isInteger(expected) && expected > 0 && dimension !== expected;
+        result.textContent = available === true && !wrongDimension
+          ? t("Connection succeeded", "连接成功") : failed;
+      } catch {
+        if (stillCurrent()) result.textContent = failed;
       } finally {
         if (!dialog.signal.aborted) check.disabled = form.submit.disabled = false;
       }

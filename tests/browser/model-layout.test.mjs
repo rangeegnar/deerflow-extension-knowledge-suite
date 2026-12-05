@@ -111,6 +111,7 @@ async function section({ respond, rows = models, mount = mountModels, zh = false
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const withTagText = (root, tag, label) => root.find(node => node.tag === tag && node.textContent.trim() === label);
 const withAttr = (root, attr, value) => root.find(node => node.attrs[attr] === value);
+const testStatus = drawer => withAttr(drawer.find(node => node.tag === "footer"), "role", "status").textContent.trim();
 
 test("model categories default to all and stay keyboard-accessible while filtering", async () => {
   const { root, calls, done } = await section();
@@ -187,8 +188,7 @@ test("draft connection check never treats missing availability as success or per
     withAttr(drawer, "name", "api_key").value = "synthetic-test-only";
     withTagText(drawer, "button", "Test connection").event("click");
     await latest();
-    assert.match(drawer.textContent, /No confirmed connection result/);
-    assert.doesNotMatch(drawer.textContent, /Connection verified/);
+    assert.equal(testStatus(drawer), "Connection failed");
     assert.equal(withAttr(drawer, "name", "api_key").value, "synthetic-test-only");
     assert.equal(requests.filter(row => row.method === "POST").length, 1);
     assert.equal(requests.find(row => row.method === "POST").path, "/models/tests/text");
@@ -214,6 +214,8 @@ test("draft API key survives probe success and rejection, is used for creation, 
     for (let i = 0; i < 2; i++) {
       check.event("click");
       await latest();
+      assert.equal(testStatus(drawer), i === 0 ? "Connection succeeded" : "Connection failed");
+      assert.equal(dialogs.at(-1).error.textContent.trim(), "");
       assert.equal(key.value, "synthetic-uncommitted-key");
     }
     assert.equal(probes, 2);
@@ -311,7 +313,7 @@ test("editing connection fields invalidates an older successful draft probe", as
     root.find(node => node.tag === "form").event("input");
     reply({ available: true });
     await latest();
-    assert.doesNotMatch(drawer.textContent, /Connection verified/);
+    assert.equal(testStatus(drawer), "");
   } finally { done(); }
 });
 
@@ -386,6 +388,7 @@ test("a pending draft probe disables save and an obsolete network error is not s
     await latest();
     assert.equal(save.disabled, false);
     assert.equal(dialogs.at(-1).error.textContent.trim(), "");
+    assert.equal(testStatus(drawer), "");
   } finally { done(); }
 });
 
@@ -502,7 +505,7 @@ test("an editable embedding card opens the editor while independent actions do n
   } finally { done(); }
 });
 
-test("a native auto-detected text model stays editable and a positive probe confirms reachability only", async () => {
+test("a native auto-detected text model stays editable and shows a single success result", async () => {
   const model = { ...models[0], parameters: { ...models[0].parameters, provider: "" } };
   const { root, dialogs, latest, done } = await section({
     rows: [model], respond: path => path === "/models/c" ? model : path === "/models/c/test" ? { available: true } : undefined,
@@ -517,7 +520,33 @@ test("a native auto-detected text model stays editable and a positive probe conf
     assert.equal(withTagText(drawer, "button", "Test this draft"), undefined);
     withTagText(drawer, "button", "Test connection").event("click");
     await latest();
-    assert.match(drawer.textContent, /reachable, but protocol compatibility is not confirmed/);
+    assert.equal(testStatus(drawer), "Connection succeeded");
+  } finally { done(); }
+});
+
+test("the connection result in Chinese has only success or failure, including a wrong embedding dimension", async () => {
+  let result = { available: false };
+  const { root, dialogs, latest, done } = await section({
+    zh: true, respond: path => path.endsWith("/tests/embedding") ? result : undefined,
+  });
+  try {
+    withAttr(root, "data-model-type", "Embedding").event("click");
+    withTagText(root, "button", "新建模型").event("click");
+    const drawer = dialogs.at(-1).panel;
+    withAttr(drawer, "name", "name").value = "fixture-embedding";
+    withAttr(drawer, "name", "base_url").value = "https://provider.test/v1";
+    withAttr(drawer, "name", "dimension").value = "1024";
+    const check = withTagText(drawer, "button", "测试连接");
+    for (const [response, expected] of [
+      [{ available: false }, "连接失败"],
+      [{ available: true, dimension: 768 }, "连接失败"],
+      [{ available: true, dimension: 1024 }, "连接成功"],
+    ]) {
+      result = response;
+      check.event("click");
+      await latest();
+      assert.equal(testStatus(drawer), expected);
+    }
   } finally { done(); }
 });
 
