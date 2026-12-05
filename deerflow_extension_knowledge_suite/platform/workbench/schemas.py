@@ -210,6 +210,10 @@ class CatalogResolve(Payload):
     spec: ModelSpec | None = None
 
 
+class SavedModelTestKey(Payload):
+    api_key: Key = Field(repr=False)
+
+
 class ModelTest(Payload):
     modelName: Name
     baseUrl: URL

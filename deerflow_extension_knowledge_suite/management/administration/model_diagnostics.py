@@ -2,15 +2,22 @@
 
 import json
 import os
+import re
 
 from . import _key
-from ._payloads import approved_model_origin, model_endpoint_origin, reject_managed_provider
+from ._payloads import approved_model_origin, build_body, model_endpoint_origin, reject_managed_provider
+from ._routes import ROUTES
 from ._validation import _display_text, _identity, _numeric
 
 _MAX_INPUT = 4096
 _MAX_SAMPLES = 12
 _MAX_TOTAL_INPUT = 16_384
-_MODELS = {"KnowledgeQA", "Embedding", "Rerank"}
+_TEST_ACTIONS = {
+    "KnowledgeQA": "model_test_text",
+    "Embedding": "model_test_embedding",
+    "Rerank": "model_test_rerank",
+}
+_MODELS = set(_TEST_ACTIONS)
 
 
 def _input_text(value):
@@ -62,7 +69,7 @@ def _scores(rows, score_key, count):
 
 
 class ModelDiagnostics:
-    async def _read_saved_model_type(self, model, *, require_operator_origin):
+    async def _read_saved_model(self, model, *, require_operator_origin):
         # Recheck the stored, authorized model immediately before a paid
         # debug call. No request field can override its endpoint or provider.
         current = await self.execute("models_get", model=model)
@@ -86,11 +93,14 @@ class ModelDiagnostics:
             approved_model_origin(params.get("base_url"))
         else:
             model_endpoint_origin(params.get("base_url"))
-        return model_type
+        return current
 
-    async def test_saved_model(self, model):
+    async def test_saved_model(self, model, *, api_key=None):
         model = _identity(model)
-        model_type = await self._read_saved_model_type(model, require_operator_origin=False)
+        current = await self._read_saved_model(model, require_operator_origin=False)
+        if api_key is not None:
+            return await self._test_replacement_key(current, api_key)
+        model_type = current["type"]
         # WeKnora resolves the actual stored settings and credentials itself.
         # The browser cannot override the endpoint, provider, or sample text.
         sample = "Reply with exactly OK." if model_type == "KnowledgeQA" else "Connection test."
@@ -104,6 +114,41 @@ class ModelDiagnostics:
             if _numeric(dimension, int, 1, 65_536):
                 output["dimension"] = dimension
         return output
+
+    async def _test_replacement_key(self, current, api_key):
+        model_type = current["type"]
+        action = _TEST_ACTIONS[model_type]
+        params = current["parameters"]
+        endpoint = params["base_url"]
+        data = {"modelName": current.get("name"), "baseUrl": endpoint, "apiKey": api_key}
+        provider = params.get("provider")
+        if provider:
+            if not isinstance(provider, str) or not re.fullmatch(r"[a-z0-9_-]{1,64}", provider):
+                raise ValueError("Invalid saved model provider")
+            data["provider"] = provider
+        elif model_type == "Rerank":
+            # Native rerank resolves signing credentials before autodetection.
+            raise ValueError("Rerank testing requires an explicit saved provider")
+        if params.get("interface_type"):
+            data["interfaceType"] = params["interface_type"]
+        if isinstance(params.get("spec"), dict):
+            data["spec"] = params["spec"]
+        if model_type == "Embedding":
+            embedding = params.get("embedding_parameters")
+            if isinstance(embedding, dict):
+                dimension = embedding.get("dimension")
+                if _numeric(dimension, int, 1, 65_536):
+                    data["dimension"] = dimension
+                override = embedding.get("supports_dimension_override")
+                if type(override) is bool:
+                    data["supportsDimensionOverride"] = override
+        payload = build_body(action, data, {}, registered_endpoint=endpoint)
+        # Only the scoped lookup can supply this ID. Native WeKnora may fill
+        # other stored settings, but its APIKey fallback runs only when
+        # apiKey is empty. The validated replacement key is always nonempty.
+        payload["modelId"] = current["id"]
+        route = ROUTES[action]
+        return await self._dispatch(action, route, {}, {}, payload, self._credentials(route, payload))
 
     async def _native_model_debug(self, model, sample, documents, options):
         result = await self._wire(
@@ -122,7 +167,7 @@ class ModelDiagnostics:
         if confirm_cost is not True:
             raise ValueError("Confirm that model debugging may incur a charge")
         documents, options = _debug_input(input, documents, options)
-        model_type = await self._read_saved_model_type(model, require_operator_origin=True)
+        model_type = (await self._read_saved_model(model, require_operator_origin=True))["type"]
         similarity = options.get("similarity", False)
         if model_type == "KnowledgeQA":
             if documents or "similarity" in options:

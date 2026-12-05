@@ -165,20 +165,6 @@
   content: ""; position: absolute; inset-inline-start: 50%; inset-block-end: 100%; transform: translateX(-50%);
   inline-size: .43rem; block-size: .34rem; border: 1px solid currentColor; border-block-end: 0; border-radius: .35rem .35rem 0 0;
 }
-.kb-model-menu { position: relative; flex: none; }
-.kb-model-menu summary {
-  cursor: pointer; display: grid; place-items: center; box-sizing: border-box; list-style: none;
-  inline-size: 1.55rem; block-size: 1.55rem; border-radius: .3rem; color: var(--kb-muted);
-}
-.kb-model-menu summary::-webkit-details-marker { display: none; }
-.kb-model-menu summary:hover, .kb-model-menu[open] summary { background: var(--kb-subtle); }
-.kb-model-menu summary:focus-visible { outline: 2px solid var(--kb-ring); outline-offset: .1rem; }
-.kb-model-menu-actions {
-  position: absolute; z-index: 2; inset-inline-end: 0; inset-block-start: calc(100% + .18rem); display: grid;
-  min-inline-size: 8.5rem; gap: .08rem; padding: .23rem; border: 1px solid var(--kb-border);
-  border-radius: .42rem; background: var(--kb-surface); box-shadow: 0 .36rem 1.15rem color-mix(in oklab, var(--kb-text) 16%, transparent);
-}
-.kb-workbench .kb-model-menu-actions button { border-color: transparent; background: transparent; text-align: start; }
 .kb-workbench .kb-model-add-card {
   display: flex; flex-direction: column; justify-content: center; align-items: center; gap: .35rem;
   min-inline-size: 0; min-block-size: 5.5rem; border-style: dashed; color: var(--kb-muted);
@@ -251,29 +237,49 @@
 .kb-workbench .kb-model-editor .kb-model-editor-type[aria-checked="true"] {
   color: var(--kb-text); background: var(--kb-tint); border-color: var(--kb-border-active);
 }
-.kb-model-editor :is(.kb-model-dimension, .kb-model-credential, .kb-model-option-group) {
+.kb-model-editor :is(.kb-model-dimension, .kb-model-option-group) {
   display: grid; gap: .5rem; min-inline-size: 0;
 }
 .kb-model-editor .kb-model-option-group { gap: .8rem; }
+.kb-model-key-row { display: grid; gap: .35rem; min-inline-size: 0; }
+.kb-model-key-caption { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+.kb-model-key-caption label { font-weight: 560; }
+.kb-model-key-control {
+  display: flex; align-items: center; min-inline-size: 0; gap: .15rem; padding-inline-end: .26rem;
+  border: 1px solid var(--kb-border); border-radius: .42rem; background: var(--kb-bg);
+}
+.kb-workbench .kb-model-editor .kb-model-key-control > input {
+  flex: 1 1 0; inline-size: auto; min-inline-size: 0; border: 0; background: transparent;
+}
+.kb-workbench .kb-model-editor .kb-model-key-control:has(> input:focus-visible) {
+  outline: 2px solid var(--kb-ring); outline-offset: 2px;
+}
+.kb-workbench .kb-model-editor .kb-model-key-control > input:focus-visible { outline: none; }
+.kb-model-key-state {
+  display: inline-flex; align-items: center; gap: .3rem; font-size: .8rem; font-weight: 560; white-space: nowrap;
+}
+.kb-model-key-state::before {
+  content: ""; inline-size: .36rem; block-size: .36rem; border-radius: 50%; background: currentColor;
+}
+.kb-model-key-state[data-key-state="configured"] { color: color-mix(in srgb, #087f68 78%, var(--kb-text)); }
+.kb-model-key-state[data-key-state="unconfigured"] { color: var(--kb-danger); }
+.kb-workbench .kb-model-editor .kb-model-key-clear {
+  flex: none; min-block-size: 1.72rem; padding: .16rem .48rem; border: 0; background: transparent;
+  color: var(--kb-muted); font-size: .8rem; white-space: nowrap;
+}
+.kb-workbench .kb-model-editor .kb-model-key-clear:hover:not(:disabled) {
+  background: var(--kb-subtle); color: var(--kb-text);
+}
+.kb-workbench .kb-model-editor .kb-model-key-clear[hidden] { display: none; }
+@media (max-width: 600px), (pointer: coarse) {
+  .kb-workbench .kb-model-editor .kb-model-key-clear { min-inline-size: 44px; min-block-size: 44px; }
+}
+
 .kb-model-editor label:has(:is(input, select)[required]:not([type="checkbox"])) > span::before {
   content: "* "; color: var(--kb-danger);
 }
-.kb-model-credential > span { font-size: .85rem; font-weight: 560; }
-.kb-model-credential-row {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem .75rem;
-  border: 1px solid var(--kb-border); border-radius: .42rem; padding: .25rem .5rem; font-size: .86rem;
-}
-.kb-model-credential-row [data-configured="true"]::before {
-  content: "✓"; display: inline-grid; place-items: center; inline-size: 1rem; block-size: 1rem; margin-inline-end: .35rem;
-  color: var(--kb-text); background: var(--kb-tint); border-radius: 50%;
-}
-.kb-workbench .kb-model-credential-row .kb-model-credential-more {
-  display: grid; place-items: center; width: 2.2rem; min-height: 2.2rem; padding: 0;
-  border-color: transparent; background: transparent; font-size: 1.2rem;
-}
-.kb-workbench .kb-model-credential-row .kb-model-credential-more:hover { background: var(--kb-subtle); }
 @media (pointer: coarse) {
-  .kb-workbench .kb-model-editor :is(.kb-model-credential-more, .kb-model-editor-close) { min-width: 44px; min-height: 44px; }
+  .kb-workbench .kb-model-editor .kb-model-editor-close { min-width: 44px; min-height: 44px; }
 }
 .kb-model-editor .kb-model-advanced summary { cursor: pointer; font-size: .94rem; }
 .kb-model-editor .kb-model-advanced[open] > .kb-model-advanced-content {
@@ -308,7 +314,7 @@
   }
 }
 @media (hover: none), (pointer: coarse) {
-  .kb-model-menu summary, .kb-workbench .kb-model .kb-model-card-delete { inline-size: 2.75rem; min-block-size: 2.75rem; }
+  .kb-workbench .kb-model .kb-model-card-delete { inline-size: 2.75rem; min-block-size: 2.75rem; }
 }
 
 /* Native tenant retrieval has individually divided slider rows. The matching
@@ -391,7 +397,6 @@ details.kb-retrieval-section > summary { cursor: pointer; }
   .kb-workbench .kb-model-search label input, .kb-workbench .kb-model-header-actions button { min-block-size: 2.75rem; }
   .kb-model-search::before { inset-block-start: .94rem; }
   .kb-model-search::after { inset-block-start: 1.41rem; }
-  .kb-model-menu summary { inline-size: 2.75rem; block-size: 2.75rem; }
 }
 @media (forced-colors: active) {
   .kb-workbench .kb-model-tabs button[aria-selected="true"] { border-block-end-color: Highlight; }

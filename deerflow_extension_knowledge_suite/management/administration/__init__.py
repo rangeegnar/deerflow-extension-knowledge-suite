@@ -83,8 +83,7 @@ class WeKnoraAdministration:
             current = await self.execute("model_get", model=ids["model"])
             if current.get("is_builtin") is True or current.get("source") != "remote":
                 raise ValueError("Model credentials require an approved remote model")
-            reject_managed_provider(current.get("parameters", {}).get("provider"))
-            approved_model_origin(current.get("parameters", {}).get("base_url"))
+            self._validate_saved_connection(current.get("parameters", {}))
         return await self._dispatch(action, route, ids, query, payload, credentials)
 
     async def test_registered_draft(self, action, data):
@@ -162,6 +161,17 @@ class WeKnoraAdministration:
         return clean_output(output, held_keys | request_secrets)
 
     @staticmethod
+    def _validate_saved_connection(parameters):
+        # The connection comes from WeKnora's lookup of the scoped saved
+        # model, not from the settings or credential write request.
+        reject_managed_provider(parameters.get("provider"))
+        endpoint = parameters.get("base_url")
+        if os.getenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", "").strip():
+            approved_model_origin(endpoint)
+        else:
+            model_endpoint_origin(endpoint)
+
+    @staticmethod
     def _merge_model(current, edits):
         parameters = current.get("parameters", {})
         changed = edits.get("parameters", {})
@@ -177,13 +187,7 @@ class WeKnoraAdministration:
                 # WeKnora preserves credentials on model PUT. Do not move
                 # them to a different vendor, account or endpoint.
                 raise ValueError("Create a new model instead of changing its connection")
-        reject_managed_provider(parameters.get("provider"))
-        # The endpoint comes from the same tenant's saved model, immediately
-        # read from WeKnora. The patch cannot move that connection or its key.
-        if os.getenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", "").strip():
-            approved_model_origin(parameters.get("base_url"))
-        else:
-            model_endpoint_origin(parameters.get("base_url"))
+        WeKnoraAdministration._validate_saved_connection(parameters)
         if "spec" in changed:
             validate_model_spec(changed["spec"], current["type"])
         present = {name: value for name, value in select(current, MODEL_KEYS).items() if value is not None}

@@ -22,11 +22,10 @@ export function mountRetrievalSettings(panel, u, signal) {
   const toast = mountStatusToast(el, panel.closest?.("dialog") ?? panel, signal);
   const clearToast = toast.clear;
   const savedToast = () => toast.show(t("Saved", "已保存"));
+  const failedToast = () => toast.show(t("Save failed", "保存失败"), "error");
   const schema = [
     {
       title: t("Recall", "召回"),
-      help: t("Native tenant recall defaults. DeerFlow's scoped hybrid search uses its own result limit and does not inherit these recall thresholds.",
-        "WeKnora 租户召回默认值。DeerFlow 的范围内混合检索使用自身结果上限，不继承此处召回阈值。"),
       fields: [
         ["embedding_top_k", t("Recall Top K", "召回 Top K"), 1, 200, 1, 50, true],
         ["vector_threshold", t("Vector similarity threshold", "向量相似度阈值"), 0, 1, undefined, 0.15, true],
@@ -35,8 +34,6 @@ export function mountRetrievalSettings(panel, u, signal) {
     },
     {
       title: t("Reranking", "重排"),
-      help: t("When DeerFlow chat uses tenant-default reranking, it uses this score threshold, but its result limit still comes from deployment settings.",
-        "DeerFlow 聊天采用租户重排模式时会使用这里的重排阈值，但结果数量上限仍由部署设置决定。"),
       fields: [
         ["rerank_top_k", t("Rerank Top K", "重排 Top K"), 1, 200, 1, 10, true],
         ["rerank_threshold", t("Rerank threshold", "重排阈值"), -10, 10, undefined, 0.2, false],
@@ -44,8 +41,6 @@ export function mountRetrievalSettings(panel, u, signal) {
     },
     {
       title: t("Advanced fusion", "高级融合"), collapsible: true,
-      help: t("Fusion weights apply when WeKnora combines vector and keyword results.",
-        "WeKnora 合并向量与关键词结果时使用这些融合参数。"),
       fields: [
         ["rrf_k", t("Rank fusion K", "排序融合 K"), 0, 1000, 1, 60, true],
         ["rrf_vector_weight", t("Vector fusion weight", "向量融合权重"), 0, 10, undefined, 0.7, true],
@@ -59,15 +54,17 @@ export function mountRetrievalSettings(panel, u, signal) {
     const revision = result?.revision;
     if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision) || !result?.config || typeof result.config !== "object") {
       problem.textContent = t("The current settings revision is unavailable. Reload before editing.", "无法读取当前配置版本，请重新加载后再编辑。");
+      if (saved) {
+        message.textContent = "";
+        failedToast();
+      }
       return;
     }
-    const form = el("form", "", { class: "kb-settings kb-retrieval-settings" });
+    const form = el("form", "", { class: "kb-settings kb-retrieval-settings", novalidate: "" });
     const base = result.config;
     const selected = typeof base.rerank_model_id === "string" ? base.rerank_model_id : "";
     const modelSection = el("fieldset", "", { class: "kb-retrieval-section kb-retrieval-model" });
-    modelSection.append(el("legend", t("Default rerank model", "默认重排模型")),
-      el("p", t("This selects a model for this WeKnora tenant. Clearing the selection does not turn reranking off: WeKnora may choose an available tenant model automatically.",
-        "此项指定 WeKnora 租户的默认模型。不指定默认模型不等于关闭重排：WeKnora 可能自动选择可用的租户模型。"), { class: "kb-muted" }));
+    modelSection.append(el("legend", t("Default rerank model", "默认重排模型")));
     const choices = [["", t("No tenant default model", "不指定租户默认模型")]];
     for (const model of models) {
       if (model?.type === "Rerank" && typeof model.id === "string" && model.id &&
@@ -86,9 +83,9 @@ export function mountRetrievalSettings(panel, u, signal) {
         "目前未指定默认重排模型。如要验证某个模型，请选中并保存，再检查采用租户默认重排的检索结果。"),
       { class: "kb-muted kb-retrieval-model-warning" }));
     form.append(modelSection);
-    const inputs = schema.flatMap(({ title, help, collapsible, fields }) => {
+    const inputs = schema.flatMap(({ title, collapsible, fields }) => {
       const section = el(collapsible ? "details" : "fieldset", "", { class: "kb-retrieval-section" });
-      section.append(el(collapsible ? "summary" : "legend", title), el("p", help, { class: "kb-muted" }));
+      section.append(el(collapsible ? "summary" : "legend", title));
       const grid = el("div", "", { class: "kb-retrieval-fields" });
       section.append(grid);
       form.append(section);
@@ -114,21 +111,10 @@ export function mountRetrievalSettings(panel, u, signal) {
             if (input.value && Number.isFinite(value) && value >= min && value <= max) slider.value = input.value;
           }, signal);
         }
-        const hint = el("small", "", { class: "kb-muted" });
-        const updateHint = () => {
-          const atDefault = input.value !== "" && zeroIsDefault && Number(input.value) === 0;
-          const inherits = (inherited && input.value !== "" && Number(input.value) === Number(initial)) || atDefault;
-          hint.textContent = (inherits ? t("Using native default: ", "沿用原生默认值：") :
-            t("Native default: ", "原生默认值：")) + nativeDefault;
-        };
-        updateHint();
-        listen(input, "input", updateHint, signal);
-        if (slider) listen(slider, "change", updateHint, signal);
-        cell.append(hint);
         return { key, input, slider, initial, min, max, step };
       });
     });
-    const save = el("button", t("Save settings", "保存设置"), { type: "submit", class: "kb-primary kb-retrieval-save" });
+    const save = el("button", t("Save", "保存"), { type: "submit", class: "kb-primary kb-retrieval-save" });
     const footer = el("footer", "", { class: "kb-retrieval-footer" });
     footer.append(save);
     form.append(footer);
@@ -159,14 +145,16 @@ export function mountRetrievalSettings(panel, u, signal) {
         if (!numberChanged(input, initial)) continue;
         const value = Number(input.value);
         if (!input.value || !Number.isFinite(value) || value < min || value > max || (step === 1 && !Number.isInteger(value))) {
-          problem.textContent = t("Check the changed value against the range and default shown.", "请核对更改的数值。请参考该项取值范围和默认值说明。");
+          problem.textContent = t("Enter a valid number within the allowed range.", "请输入在允许范围内的有效数值。");
+          failedToast();
           input.focus?.();
           return;
         }
         if (value !== base[key]) config[key] = value;
       }
       if (!Object.keys(config).length) {
-        message.textContent = t("There are no changes to save.", "没有需要保存的修改。");
+        message.textContent = "";
+        savedToast();
         return;
       }
       void (async () => {
@@ -179,6 +167,7 @@ export function mountRetrievalSettings(panel, u, signal) {
         } catch (cause) {
           if (signal.aborted) return;
           message.textContent = "";
+          failedToast();
           if (cause.status === 409 || cause.status === 412)
             problem.textContent = t("The tenant settings have changed. Your entries are preserved; reload the latest settings before saving again.",
               "租户设置已变更。已保留你的输入；请重新加载最新配置后再保存。");

@@ -50,7 +50,7 @@ class ModelSettings:
             return await adapter.test_registered_draft(action, data)
         return await adapter.execute(action, data=data)
 
-    async def saved_model_probe(self, principal, model):
+    async def saved_model_probe(self, principal, model, *, api_key=None):
         revision, connection, _ = await self._without_library(principal)
         await self._check_revision(principal, revision, connection)
         from deerflow_extension_knowledge_suite.management.administration.operations import WeKnoraOperations
@@ -62,7 +62,7 @@ class ModelSettings:
             connection.api_key_env,
             transport=self.platform.transport,
         )
-        return await operations.test_saved_model(model)
+        return await operations.test_saved_model(model, api_key=api_key)
 
     async def create_model(self, principal, body):
         revision, connection, adapter = await self._without_library(principal)

@@ -466,6 +466,45 @@ def test_embedding_patch_preserves_stored_compat_and_locks_dimension(harness, mo
     assert len(state["writes"]) == 1
 
 
+@pytest.mark.parametrize("model_id,kind,native_route", [
+    ("text-new", "KnowledgeQA", "/api/v1/initialization/remote/check"),
+    ("embed-old", "Embedding", "/api/v1/initialization/embedding/test"),
+    ("rank-old", "Rerank", "/api/v1/initialization/rerank/check"),
+])
+def test_replacement_key_probe_is_bound_to_saved_model_and_never_writes(harness, monkeypatch, model_id, kind, native_route):
+    client, state = harness
+    monkeypatch.delenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", raising=False)
+    embedding = {"embedding_parameters": {"dimension": 1024, "supports_dimension_override": False}} if kind == "Embedding" else {}
+    state["model_overrides"][model_id] = {**model_settings_fixture(kind, interface_type="fixture-protocol", **embedding), "name": "saved-model"}
+    path = f"{D}/models/{model_id}/test-key"
+    params = {"api_key": "synthetic-new-provider-key"}
+    assert client.post(path, json=params).status_code == 403
+    for invalid in ({"api_key": ""}, {"api_key": None}, {**params, "baseUrl": "https://other.invalid"}, {**params, "modelId": "another"}):
+        assert client.post(path, headers=A, json=invalid).status_code == 422
+    assert client.post(path + "?provider=other", headers=A, json=params).status_code == 422
+    assert not state["calls"]
+    result = client.post(path, headers=A, json=params)
+    assert result.status_code == 200, result.text
+    assert result.json()["available"] is True
+    assert "synthetic-new-provider-key" not in result.text and "do-not-expose" not in result.text
+    assert state["calls"] == [
+        ("GET", f"/api/v1/models/{model_id}", "synthetic-admin"),
+        ("POST", native_route, "synthetic-admin"),
+    ]
+    probe = state["probes"][-1]
+    assert (probe["modelId"], probe["modelName"], probe["baseUrl"], probe["provider"]) == (model_id, "saved-model", "https://model.invalid/v1", "generic")
+    assert probe["apiKey"] == params["api_key"] and probe["interfaceType"] == "fixture-protocol"
+    if kind == "Embedding":
+        assert probe["dimension"] == 1024 and result.json()["dimension"] == 1024
+    assert not state["saved_probes"] and not state["writes"]
+
+    state["model_overrides"][model_id]["tenant_id"] = 10001
+    state["calls"].clear()
+    wrong_tenant = client.post(path, headers=A, json=params)
+    assert wrong_tenant.status_code == 403
+    assert len(state["calls"]) == 1 and state["calls"][0][0] == "GET"
+
+
 @pytest.mark.parametrize(
     ("model_id", "model_type"),
     [

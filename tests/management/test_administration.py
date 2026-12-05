@@ -318,6 +318,30 @@ def test_model_in_use_native_400_keeps_bounded_result_and_no_internal_error(setu
     assert "private" not in str(caught.value)
 
 
+def test_saved_model_api_key_can_be_replaced_without_manual_origins(setup, monkeypatch):
+    factory, seen = setup
+    monkeypatch.delenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", raising=False)
+    row = {"id": "m", "tenant_id": 10000, "source": "remote", "is_builtin": False,
+           "parameters": {"base_url": "https://provider.example/v1", "provider": "generic"}}
+
+    def answer(req):
+        if req.method == "GET":
+            return response(row)
+        return response({"fields": {"api_key": {"configured": True}}})
+
+    result = run(factory(answer), "model_credentials_set", model="m", data={"api_key": "synthetic-replacement"})
+    assert result == {"fields": {"api_key": {"configured": True}}}
+    assert [(req.method, req.url.path) for req in seen] == [
+        ("GET", "/api/v1/models/m"), ("PUT", "/api/v1/models/m/credentials"),
+    ]
+    assert json.loads(seen[-1].content) == {"api_key": "synthetic-replacement"}
+    assert "synthetic-replacement" not in json.dumps(result)
+    monkeypatch.setenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", "https://other.example")
+    with pytest.raises(ValueError, match="not approved"):
+        run(factory(answer), "model_credentials_set", model="m", data={"api_key": "unwritten"})
+    assert [req.method for req in seen] == ["GET", "PUT", "GET"]
+
+
 def test_setting_and_testing_never_send_weknora_keys_as_provider_credentials(setup):
     factory, seen = setup
     with pytest.raises(ValueError, match="service credentials"):

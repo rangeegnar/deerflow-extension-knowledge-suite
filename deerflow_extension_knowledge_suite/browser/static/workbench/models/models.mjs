@@ -3,7 +3,6 @@ import { items, mountStatusToast } from "../shared/ui.mjs";
 
 const TYPES = ["KnowledgeQA", "Embedding", "Rerank"];
 const testKinds = { KnowledgeQA: "text", Embedding: "embedding", Rerank: "rerank" };
-const credentialFields = ["api_key", "app_secret"];
 const canEdit = model => TYPES.includes(model?.type) && typeof model.id === "string" && !!model.id &&
   model.is_builtin === false && model.source === "remote" && model.configuration_editable !== false &&
   typeof model.parameters?.base_url === "string" && !!model.parameters.base_url;
@@ -284,27 +283,12 @@ export function mountModels(panel, u, signal, task) {
         row.append(lock);
       } else if (model.is_builtin === false && model.id) {
         const tools = el("div", "", { class: "kb-model-card-actions" });
-        const menu = el("details", "", { class: "kb-model-menu" });
-        const trigger = el("summary", "⋯", { "aria-label": t("Model actions: ", "模型操作：") + label });
-        const actions = el("div", "", { class: "kb-model-menu-actions" });
-        const choose = (label, action, attrs) => button(label, () => {
-          menu.open = false;
-          return action(trigger);
-        }, attrs);
-        if (canEdit(model)) actions.append(choose(t("Edit", "编辑"), origin => openEditor(model, origin)));
-        if (model.source === "remote") actions.append(choose(t("Credentials", "凭据"), origin => credentials(model, origin)));
         const deleteLabel = t("Delete model: ", "删除模型：") + label;
-        const remove = button("", () => { menu.open = false; void deleteModel(model, remove); }, {
+        const remove = button("", () => void deleteModel(model, remove), {
           class: "kb-model-card-delete", "aria-label": deleteLabel, title: deleteLabel,
         });
         remove.disabled = loading || deleting || needsReadback.has(model.id);
         deleteButtons.set(model.id, remove);
-        // Keep a nonempty overflow for any mutable row; actions are siblings
-        // of the card button, so neither mouse nor keyboard can invoke both.
-        if (actions.children.length) {
-          menu.append(trigger, actions);
-          tools.append(menu);
-        }
         tools.append(remove);
         row.append(tools);
       }
@@ -375,7 +359,10 @@ export function mountModels(panel, u, signal, task) {
     const savedNotice = () => toast.show(t("Saved", "已保存"));
     const saveFailed = () => toast.show(t("Save failed", "保存失败"), "error");
     const p = model?.parameters ?? {};
+    let savedModel = model, keyCleared = false, probingKey = false, uncertainWrite = false;
+    const clearBlocksActions = () => keyCleared && !secret.value.trim();
     const form = dialog.form(t("Save", "保存"), async () => {
+      if (clearBlocksActions()) return;
       if (isNew && !endpoint.value.trim()) {
         form.submit.disabled = false;
         dialog.error.textContent = t("Enter the service URL before creating a model.", "请先填写服务地址，再新建模型。");
@@ -394,10 +381,13 @@ export function mountModels(panel, u, signal, task) {
       }
       const draft = payload(isNew);
       const data = isNew ? draft : changedSettings(draft);
+      const writesSettings = isNew || Object.keys(data).length > 0;
+      const newKey = isNew ? "" : secret.value.trim();
       if (!isNew) {
+        const before = savedModel?.parameters ?? p;
         const cleared = [
-          [maxContext, p.context_window], [maxOutput, p.max_output_tokens],
-          [concurrency, p.max_concurrency], [truncate, p.embedding_parameters?.truncate_prompt_tokens],
+          [maxContext, before.context_window], [maxOutput, before.max_output_tokens],
+          [concurrency, before.max_concurrency], [truncate, before.embedding_parameters?.truncate_prompt_tokens],
         ].find(([input, previous]) => !input.disabled && input.value === "" && typeof previous === "number");
         if (cleared) {
           form.submit.disabled = false;
@@ -405,13 +395,13 @@ export function mountModels(panel, u, signal, task) {
           cleared[0].focus?.();
           return;
         }
-        if (!Object.keys(data).length) {
+        if (!writesSettings && !newKey) {
           form.submit.disabled = false;
           savedNotice();
           return;
         }
       }
-      if (type.value === "KnowledgeQA" && num(maxContext) && num(maxOutput) > num(maxContext)) {
+      if (writesSettings && type.value === "KnowledgeQA" && num(maxContext) && num(maxOutput) > num(maxContext)) {
         form.submit.disabled = false;
         dialog.error.textContent = t("Output tokens cannot exceed the context window.", "最大输出 Token 不能超过上下文长度。");
         return;
@@ -419,8 +409,29 @@ export function mountModels(panel, u, signal, task) {
       // Do not lock the form before validation: invalid inputs must be
       // focusable, especially when the Advanced panel has to open.
       form.form.inert = true;
+      let settingsAccepted = false, writingKey = false;
       try {
-        const saved = await api(isNew ? "/models" : keyPath(model.id), { method: isNew ? "POST" : "PUT", data, signal: dialog.signal });
+        let saved = savedModel;
+        if (writesSettings) {
+          saved = await api(isNew ? "/models" : keyPath(model.id), { method: isNew ? "POST" : "PUT", data, signal: dialog.signal });
+          if (!isNew) {
+            settingsAccepted = true;
+            savedModel = saved;
+            // If the second write rejects, a manual retry must send only the
+            // key, not repeat the confirmed settings write.
+            originalCompat = stableCompat(readCompat() ?? {});
+            const { spec, ...settings } = draft.parameters ?? {};
+            originalSettings = { ...draft, parameters: settings };
+          }
+        }
+        if (dialog.signal.aborted || signal.aborted) return;
+        if (newKey) {
+          writingKey = true;
+          await api(keyPath(model.id) + "/credentials", {
+            method: "PUT", data: { api_key: newKey }, signal: dialog.signal,
+          });
+          saved = { ...saved, credentials: { ...saved?.credentials, api_key: { configured: true } } };
+        }
         clearSecrets();
         if (dialog.signal.aborted || signal.aborted) return;
         // Replace the form with a fresh saved snapshot. In particular, a
@@ -433,12 +444,26 @@ export function mountModels(panel, u, signal, task) {
         reload();
       } catch (cause) {
         saveFailed();
+        if (writingKey && definiteWriteRejection(cause)) {
+          if (settingsAccepted) {
+            dialog.error.textContent = t("The model settings were saved, but the API Key was not. Retry saving the key.",
+              "模型设置已保存，但 API Key 保存失败。可以重试保存密钥。");
+            reload();
+          }
+          form.submit.disabled = false;
+          return;
+        }
+        if (writingKey && settingsAccepted && dialog.status && !dialog.signal.aborted) {
+          dialog.status.textContent = t("The model settings were saved. The API Key change could not be confirmed.",
+            "模型设置已保存，暂时无法确认 API Key 是否保存。");
+        }
         if (cause?.status === 422) {
           // A definitive validation rejection is already announced by the
           // toast. Keep the draft and allow a deliberate retry.
           form.submit.disabled = false;
           return;
         }
+        if (!definiteWriteRejection(cause)) uncertainWrite = true;
         throw cause; // Keep the shared warning for uncertain writes.
       } finally {
         form.form.inert = false;
@@ -536,34 +561,46 @@ export function mountModels(panel, u, signal, task) {
       type: "number", min: "128", max: "4096", step: "1", value: p.embedding_parameters?.dimension ?? "",
     });
     access.append(dimensionSection);
-    if (!isNew) {
-      for (const key of credentialFields) {
-        const configured = model.credentials?.[key]?.configured;
-        if (key !== "api_key" && configured !== true) continue;
-        const label = key === "api_key" ? "API Key" : t("Additional secret", "附加密钥");
-        const status = configured === true ? t("Configured", "已配置") :
-          configured === false ? t("Not configured", "未配置") : t("Status unavailable", "状态不可用");
-        const line = el("div", "", { class: "kb-model-credential-row" });
-        const state = el("span", status, { "data-configured": String(configured === true) });
-        const warning = el("p", "", { class: "kb-error", role: "alert" });
-        const moreLabel = t("Manage saved ", "管理已保存的") + label;
-        line.append(state, button("⋮", () => {
-          if (form.submit.disabled) return;
-          if (readCompat() === null || JSON.stringify(payload(false)) !== JSON.stringify(originalSettings)) {
-            warning.textContent = t("Save or discard the draft before managing saved credentials.",
-              "请先保存或放弃草稿，再管理已存凭据。");
-            return;
-          }
-          credentials(model, trigger);
-        }, { class: "kb-model-credential-more", "aria-label": moreLabel, title: moreLabel }));
-        const block = el("div", "", { class: "kb-model-credential" });
-        block.append(el("span", label), line, warning);
-        access.append(block);
-      }
+    const keyConfigured = model?.credentials?.api_key?.configured === true;
+    const keyInputOptions = { type: "password", autocomplete: "new-password", spellcheck: "false", maxlength: "4096" };
+    const keyId = "df-kb-model-edit-api-key";
+    const secret = isNew ? field(access, "api_key", t("API Key (optional)", "API Key（选填）"), keyInputOptions) :
+      el("input", "", { ...keyInputOptions, id: keyId, name: "api_key", placeholder: t("Enter a new API Key", "输入新的 API Key") });
+    secret.value = "";
+    let keyState, clearButton;
+    function updateKeyState() {
+      if (!keyState) return;
+      const configured = keyConfigured && !keyCleared;
+      keyState.setAttribute("data-key-state", configured ? "configured" : "unconfigured");
+      keyState.textContent = configured ? t("Configured", "已配置") : t("Not configured", "未配置");
     }
-    const secret = isNew ? field(access, "api_key", t("API Key (optional)", "API Key（选填）"), {
-      type: "password", autocomplete: "new-password", spellcheck: "false",
-    }) : null;
+    function updateClearedActions() {
+      if (!keyCleared || probingKey || form.form.inert || uncertainWrite) return;
+      const disabled = clearBlocksActions();
+      check.disabled = form.submit.disabled = clearButton.disabled = disabled;
+    }
+    if (!isNew) {
+      keyState = el("span", "", { class: "kb-model-key-state", role: "status" });
+      clearButton = button(t("Clear", "清空"), () => {
+        if (form.submit.disabled) return;
+        keyCleared = true;
+        clearSecrets();
+        updateKeyState();
+        updateClearedActions();
+        invalidateTest();
+        dialog.error.textContent = "";
+        secret.focus?.();
+      }, { class: "kb-model-key-clear", title: t("Clear the input without changing the saved key", "清空输入，不修改已保存的 API Key") });
+      clearButton.hidden = !keyConfigured;
+      const caption = el("div", "", { class: "kb-model-key-caption" });
+      caption.append(el("label", "API Key", { for: keyId }), keyState);
+      const control = el("div", "", { class: "kb-model-key-control" });
+      control.append(secret, clearButton);
+      const keyRow = el("div", "", { class: "kb-model-key-row" });
+      keyRow.append(caption, control);
+      access.append(keyRow);
+      updateKeyState();
+    }
     const credentialStatus = el("p", "", { role: "status", class: "kb-muted" });
     if (isNew) access.append(credentialStatus);
     const advanced = el("details", "", { class: "kb-model-advanced" });
@@ -618,7 +655,7 @@ export function mountModels(panel, u, signal, task) {
       return false;
     }
     const stableCompat = value => JSON.stringify(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
-    const originalCompat = stableCompat(storedCompat);
+    let originalCompat = stableCompat(storedCompat);
     function draftSpec() {
       // The projected stored spec can pin a protocol different from the
       // catalog default. Replace only compat, including clearing it in drafts.
@@ -673,7 +710,10 @@ export function mountModels(panel, u, signal, task) {
     }
     u.listen(type, "change", syncType, dialog.signal);
     if (vendor) u.listen(vendor, "change", () => { showModelSuggestions(); bindingChanged(); }, dialog.signal);
-    if (secret) u.listen(secret, "input", () => { credentialStatus.textContent = ""; }, dialog.signal);
+    u.listen(secret, "input", () => {
+      credentialStatus.textContent = "";
+      updateClearedActions();
+    }, dialog.signal);
     const num = input => input.value === "" ? undefined : Number(input.value);
     function payload(withCredentials) {
       const parameters = {};
@@ -696,7 +736,7 @@ export function mountModels(panel, u, signal, task) {
       if (withCredentials && secret?.value.trim()) parameters.api_key = secret.value.trim();
       return { name: name.value.trim(), display_name: display.value.trim(), ...(isNew ? { type: type.value, source: "remote" } : {}), ...(isNew || Object.keys(parameters).length ? { parameters } : {}) };
     }
-    const originalSettings = isNew ? {} : payload(false);
+    let originalSettings = isNew ? {} : payload(false);
     function changedSettings(draft) {
       const patch = {};
       for (const key of ["name", "display_name"]) {
@@ -725,7 +765,8 @@ export function mountModels(panel, u, signal, task) {
     u.listen(form.form, "change", invalidateTest, dialog.signal);
     function runProbe() { return dialog.run(async () => {
       const saved = !isNew;
-      if (form.submit.disabled || dialog.signal.aborted) return;
+      if (form.submit.disabled || dialog.signal.aborted || clearBlocksActions()) return;
+      const draftKey = saved ? secret.value.trim() : "";
       if (!saved && !checkCompat()) return;
       const f = saved ? null : payload(true);
       const spec = saved ? undefined : draftSpec();
@@ -733,6 +774,7 @@ export function mountModels(panel, u, signal, task) {
         dialog.error.textContent = t("Enter the provider, model ID and service URL before testing.", "测试前请填写厂商、模型 ID 和服务地址。");
         return;
       }
+      probingKey = true;
       check.disabled = form.submit.disabled = true;
       toast.clear();
       check.textContent = t("Testing…", "测试中…");
@@ -740,7 +782,9 @@ export function mountModels(panel, u, signal, task) {
       const stillCurrent = () => !dialog.signal.aborted && draftRevision === version && bindingKey() === testedBinding;
       const failed = t("Connection failed", "连接失败");
       try {
-        const probe = saved ? api(keyPath(model.id) + "/test", { method: "POST", signal: dialog.signal }) :
+        const probe = saved ? api(keyPath(model.id) + (draftKey ? "/test-key" : "/test"), {
+          method: "POST", signal: dialog.signal, ...(draftKey ? { data: { api_key: draftKey } } : {}),
+        }) :
           api("/models/tests/" + testKinds[type.value], { method: "POST", signal: dialog.signal, data: {
             modelName: f.name, baseUrl: endpoint.value.trim(), provider: vendor.value,
             ...(f.parameters?.api_key ? { apiKey: f.parameters.api_key } : {}),
@@ -763,58 +807,25 @@ export function mountModels(panel, u, signal, task) {
       } catch {
         if (stillCurrent()) toast.show(failed, "error");
       } finally {
+        probingKey = false;
         if (!dialog.signal.aborted) {
-          check.disabled = form.submit.disabled = false;
+          check.disabled = form.submit.disabled = clearBlocksActions();
+          updateClearedActions();
           check.textContent = testLabel;
         }
       }
     }); }
     const testLabel = t("Test connection", "测试连接");
     const check = button(testLabel, () => void runProbe());
-    const summary = el("p", isNew
-      ? t("This test does not save the model and may incur provider charges.", "测试不会保存模型，厂商可能收取测试费用。")
-      : t("Tests use the saved settings and credentials, not unsaved changes.", "测试使用已保存的设置与凭据，不包含未保存的改动。"),
-      { class: "kb-model-editor-summary" });
+    const summary = isNew
+      ? el("p", t("This test does not save the model and may incur provider charges.", "测试不会保存模型，厂商可能收取测试费用。"),
+        { class: "kb-model-editor-summary" })
+      : undefined;
     dialog.signal.addEventListener("abort", clearSecrets, { once: true });
     form.finish({ actions: [check], feedback: summary });
     if (justSaved) savedNotice();
     dialog.heading?.setAttribute("tabindex", "-1");
     dialog.heading?.focus?.({ preventScroll: true });
-  }
-  function credentials(item, trigger) {
-    const dialog = u.dialog(t("Model credentials", "模型凭据"), trigger, "kb-modal");
-    const form = dialog.form(t("Replace entered credentials", "替换已输入的凭据"), async () => {
-      const data = {};
-      for (const [key, node] of Object.entries(controls)) if (node.value.trim()) data[key] = node.value.trim();
-      if (!Object.keys(data).length) { form.submit.disabled = false; return; }
-      form.form.inert = true;
-      try {
-        await api(keyPath(item.id) + "/credentials", { method: "PUT", data, signal: dialog.signal });
-        await dialog.close(); reload();
-      } finally {
-        form.form.inert = false;
-        for (const node of Object.values(controls)) node.value = "";
-      }
-    });
-    const controls = {};
-    for (const key of credentialFields) {
-      const label = key === "api_key" ? t("API key", "API Key") : t("Provider secret", "厂商密钥");
-      const configured = !!item.credentials?.[key]?.configured;
-      controls[key] = field(form.form, key, label + (configured ? t(" (configured)", "（已配置）") : ""), { type: "password", autocomplete: "new-password" });
-      if (configured) {
-        form.form.append(button(t("Clear ", "清除 ") + label, () => {
-          if (form.form.inert || dialog.signal.aborted) return;
-          const clear = u.dialog(t("Clear model credential", "清除模型凭据"), trigger, "kb-modal");
-          clear.panel.append(el("p", t("Remove the stored credential for this model?", "移除此模型中存储的凭据？")));
-          clear.form(t("Confirm", "确认"), async () => {
-            await api(keyPath(item.id) + "/credentials/" + key, { method: "DELETE", signal: clear.signal });
-            await clear.close(); reload();
-          }).finish();
-        }));
-      }
-    }
-    dialog.panel.append(el("p", t("Leave a credential blank to keep its current value.", "凭据留空时保留原值。")));
-    form.finish();
   }
   function showUsage(item, trigger, usage) {
     const dialog = u.dialog(t("Model is still in use", "模型仍被引用"), trigger, "kb-modal kb-model-usage");

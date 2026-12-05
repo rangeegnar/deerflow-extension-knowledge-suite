@@ -249,12 +249,13 @@ test("retrieval is grouped, does not let a failed model read clear the default, 
   });
   try {
     const footer = withAttr(root, "class", "kb-retrieval-footer");
-    assert.ok(withTagText(footer, "button", "Save settings"));
+    assert.ok(withTagText(footer, "button", "Save"));
     assert.doesNotMatch(footer.textContent, /only changed fields/i);
     assert.ok(withTagText(root, "legend", "Recall"));
     assert.ok(withTagText(root, "legend", "Reranking"));
     assert.ok(withTagText(root, "summary", "Advanced fusion"));
-    assert.match(root.textContent, /does not turn reranking off/i);
+    assert.doesNotMatch(root.textContent, /does not turn reranking off|scoped hybrid search uses|uses this score threshold|Fusion weights apply|native default:/i);
+    assert.equal(root.find(node => node.tag === "small"), undefined);
     const selected = withAttr(root, "name", "rerank_model_id");
     assert.equal(selected.value, "saved");
     assert.equal(selected.disabled, true);
@@ -290,6 +291,8 @@ test("retrieval sliders show native effective defaults without auto-writing or m
     root.find(node => node.tag === "form").event("submit");
     await tick();
     assert.equal(requests.some(row => row.method === "PUT"), false);
+    assert.equal(testStatus(root), "Saved");
+    assert.equal(toastFor(root).attrs["data-tone"], "success");
     slider.value = "32";
     slider.event("input");
     assert.equal(withAttr(root, "name", "embedding_top_k").value, "32");
@@ -300,6 +303,44 @@ test("retrieval sliders show native effective defaults without auto-writing or m
   const missing = await section({ mount: mountRetrievalSettings, respond: () => ({ revision, config: {} }) });
   try { assert.equal(withAttr(missing.root, "name", "rerank_threshold").value, "0.2"); }
   finally { missing.done(); }
+});
+
+test("retrieval save shows localized toasts for unchanged, invalid and rejected writes", async () => {
+  const revision = "a".repeat(64);
+  const { root, requests, done } = await section({ zh: true, mount: mountRetrievalSettings,
+    respond(path, options) {
+      if (path !== "/retrieval/settings") return { items: [] };
+      if (options.method === "PUT") throw Object.assign(new Error("fixture conflict"), { status: 409 });
+      return { revision, config: { embedding_top_k: 50 } };
+    },
+  });
+  try {
+    const form = root.find(node => node.tag === "form");
+    assert.ok(withTagText(form, "button", "保存"));
+    assert.doesNotMatch(form.textContent, /不指定默认模型不等于关闭重排|不继承此处召回阈值|数量上限仍由部署设置决定|合并向量与关键词结果时使用|原生默认值：/);
+    assert.equal(form.attrs.novalidate, "");
+    form.event("submit");
+    await tick();
+    assert.equal(testStatus(root), "已保存");
+    assert.equal(requests.some(row => row.method === "PUT"), false);
+
+    const topK = withAttr(form, "name", "embedding_top_k");
+    topK.value = "-1";
+    form.event("submit");
+    await tick();
+    assert.equal(testStatus(root), "保存失败");
+    assert.equal(toastFor(root).attrs["data-tone"], "error");
+    assert.equal(requests.some(row => row.method === "PUT"), false);
+
+    topK.value = "75";
+    form.event("submit");
+    await tick();
+    assert.equal(testStatus(root), "保存失败");
+    assert.equal(toastFor(root).attrs["data-tone"], "error");
+    assert.equal(requests.filter(row => row.method === "PUT").length, 1);
+    assert.equal(topK.value, "75");
+    assert.match(root.textContent, /租户设置已变更/);
+  } finally { done(); }
 });
 
 test("editing connection fields invalidates an older successful draft probe", async () => {
@@ -483,10 +524,10 @@ test("an editable embedding card opens the editor while independent actions do n
     const body = withAttr(card, "aria-label", "Edit model: Embed Docs");
     assert.equal(body?.tag, "button");
     const menu = withAttr(card, "aria-label", "Model actions: Embed Docs");
-    assert.ok(menu);
+    assert.equal(menu, undefined);
+    assert.equal(card.find(node => node.attrs.class === "kb-model-menu"), undefined);
     const remove = withAttr(card, "aria-label", "Delete model: Embed Docs");
     assert.equal(remove?.tag, "button");
-    menu.event("click");
     assert.equal(dialogs.length, 0);
     assert.equal(requests.filter(row => row.path === "/models/e").length, 0);
     body.event("click");
@@ -495,7 +536,7 @@ test("an editable embedding card opens the editor while independent actions do n
     assert.ok(withTagText(drawer, "button", "Save"));
     assert.equal(withAttr(drawer, "name", "dimension").disabled, true);
     assert.equal(withAttr(drawer, "name", "supports_dimension_override").disabled, true);
-    assert.match(drawer.textContent, /Configured/);
+    assert.equal(withAttr(drawer, "data-key-state", "configured").textContent.trim(), "Configured");
     withTagText(drawer, "button", "Test connection").event("click");
     await latest();
     const probe = requests.find(row => row.method === "POST");
@@ -580,13 +621,13 @@ test("model forms keep section headings and summary but omit field help, with no
     assert.equal(withAttr(editor, "name", "provider"), undefined);
     assert.equal(editor.find(node => node.tag === "small"), undefined);
     assert.ok(withTagText(editor, "legend", "Connection settings"));
-    assert.match(editor.textContent, /Tests use the saved settings/);
+    assert.doesNotMatch(editor.textContent, /Tests use the saved settings/);
     assert.doesNotMatch(editor.textContent, /OpenAI|Manage saved credentials/);
     assert.equal(withTagText(editor, "button", "Cancel"), undefined);
-    const more = withAttr(editor, "aria-label", "Manage saved API Key");
-    assert.equal(more.textContent.trim(), "⋮");
-    more.event("click");
-    assert.match(dialogs.at(-1).panel.textContent, /Model credentials/);
+    assert.equal(withAttr(editor, "aria-label", "Manage saved API Key"), undefined);
+    assert.equal(withAttr(editor, "name", "api_key").attrs.type, "password");
+    assert.equal(withAttr(editor, "name", "api_key").value, "");
+    assert.equal(withAttr(editor, "name", "app_secret"), undefined);
   } finally { done(); }
 });
 
@@ -679,24 +720,113 @@ test("new model supplies the same compatibility overrides to creation and its dr
   } finally { done(); }
 });
 
-test("pending credential replacement cannot be displaced by its clear action", async () => {
-  const row = { ...models[0], credentials: { api_key: { configured: true } } };
-  let finish;
-  const write = new Promise(resolve => { finish = resolve; });
-  const { root, requests, dialogs, latest, done } = await section({ rows: [row], respond: (path, options) =>
-    path === "/models/c/credentials" && options.method === "PUT" ? write : undefined });
+test("a draft API key is tested without writes, then saved separately from model settings", async () => {
+  const row = { ...models[0], credentials: { api_key: { configured: true }, app_secret: { configured: true } } };
+  const { root, requests, dialogs, latest, done } = await section({ rows: [row], respond: path =>
+    path === "/models/c" ? row : path === "/models/c/test-key" ? {available:true} : path === "/models/c/credentials" ? {fields:{api_key:{configured:true}}} : undefined });
   try {
-    withTagText(root, "button", "Credentials").event("click");
-    const dlg = dialogs.at(-1).panel;
-    withAttr(dlg, "name", "api_key").value = "synthetic-replacement";
-    dlg.find(node => node.tag === "form").event("submit");
-    await tick();
-    withTagText(dlg, "button", "Clear API key").event("click");
-    assert.equal(dialogs.length, 1);
-    assert.deepEqual(requests.filter(row => row.path.includes("/credentials")).map(row => row.method), ["PUT"]);
-    finish({});
+    withAttr(root, "aria-label", "Edit model: Desk Chat").event("click");
     await latest();
-  } finally { finish({}); done(); }
+    const dlg = dialogs.at(-1).panel;
+    assert.equal(withAttr(dlg, "name", "app_secret"), undefined);
+    assert.doesNotMatch(dlg.textContent, /Provider secret|Additional secret|厂商密钥/);
+    const key = withAttr(dlg, "name", "api_key");
+    const form = dlg.find(node => node.tag === "form");
+    assert.equal(key.value, "");
+    assert.equal(withAttr(dlg, "data-key-state", "configured").textContent.trim(), "Configured");
+    assert.ok(withTagText(dlg, "button", "Clear"));
+    form.event("submit"); await latest();
+    assert.equal(requests.some(row => row.method === "PUT"), false);
+    key.value = "synthetic-replacement";
+    withTagText(dlg, "button", "Test connection").event("click");
+    await latest();
+    assert.equal(requests.some(row => row.path.endsWith("/test")), false, "do not test the stored key");
+    assert.deepEqual(requests.filter(row => row.path.endsWith("/test-key")).map(({method,data})=>({method,data})),
+      [{method:"POST",data:{api_key:"synthetic-replacement"}}]);
+    assert.equal(requests.some(row => row.method === "PUT" || row.method === "DELETE"), false);
+    assert.equal(testStatus(dlg), "Connection succeeded");
+    assert.equal(key.value, "synthetic-replacement");
+    form.event("submit"); await latest();
+    assert.deepEqual(requests.filter(row => row.method === "PUT").map(({path,data})=>({path,data})),
+      [{path:"/models/c/credentials",data:{api_key:"synthetic-replacement"}}]);
+    assert.equal(key.value, "");
+    assert.equal(testStatus(dialogs.at(-1).panel), "Saved");
+  } finally { done(); }
+});
+
+test("clearing only empties the draft, locks test and save, and can never delete the stored key", async () => {
+  const row = { ...models[0], credentials: { api_key: { configured: true }, app_secret: { configured: true } } };
+  const { root, requests, dialogs, latest, done } = await section({ rows: [row], respond: path =>
+    path === "/models/c" ? row : path === "/models/c/test-key" ? {available:true} : undefined });
+  try {
+    withAttr(root, "aria-label", "Edit model: Desk Chat").event("click");
+    await latest();
+    const dlg=dialogs.at(-1).panel, form=dlg.find(node => node.tag === "form");
+    const key=withAttr(dlg, "name", "api_key");
+    const testButton=withTagText(dlg, "button", "Test connection");
+    const save=withTagText(dlg, "button", "Save");
+    const clear=withTagText(dlg, "button", "Clear");
+    const caption=withAttr(dlg, "class", "kb-model-key-caption");
+    const control=withAttr(dlg, "class", "kb-model-key-control");
+    assert.equal(caption.find(node => node.tag === "label").attrs.for, key.attrs.id);
+    assert.equal(withAttr(caption, "data-key-state", "configured").textContent.trim(), "Configured");
+    assert.deepEqual(control.children, [key, clear]);
+    clear.event("click");
+    assert.equal(withAttr(dlg, "data-key-state", "unconfigured").textContent.trim(), "Not configured");
+    assert.doesNotMatch(dlg.textContent, /Clear on save|Undo clear/);
+    assert.equal(key.value, "");
+    assert.equal(testButton.disabled, true);
+    assert.equal(save.disabled, true);
+    testButton.event("click"); await latest();
+    form.event("submit"); await latest();
+    assert.equal(requests.some(row => ["DELETE", "POST", "PUT"].includes(row.method)), false);
+
+    key.value="replacement"; key.event("input");
+    assert.equal(testButton.disabled, false);
+    assert.equal(save.disabled, false);
+    key.value="   "; key.event("input");
+    assert.equal(testButton.disabled, true);
+    assert.equal(save.disabled, true);
+    done();
+    assert.equal(requests.some(row => ["DELETE", "POST", "PUT"].includes(row.method)), false);
+  } finally { done(); }
+});
+
+test("a rejected key after a successful settings edit is reported and can retry without a second settings write", async () => {
+  const row = { ...models[0], credentials: { api_key: { configured: true } } };
+  let settingSaves = 0, keySaves = 0;
+  const { root, requests, dialogs, latest, done } = await section({ rows: [row], respond(path, options) {
+    if (path === "/models/c") {
+      if (options.method !== "PUT") return row;
+      settingSaves++;
+      return { ...row, display_name: options.data.display_name };
+    }
+    if (path === "/models/c/credentials" && options.method === "PUT") {
+      if (++keySaves === 1) throw Object.assign(new Error("fixture rejection"), {status:422});
+      return {fields:{api_key:{configured:true}}};
+    }
+  } });
+  try {
+    withAttr(root, "aria-label", "Edit model: Desk Chat").event("click");
+    await latest();
+    const dlg = dialogs.at(-1).panel, form = dlg.find(node => node.tag === "form");
+    withAttr(dlg, "name", "display_name").value = "Changed";
+    const key = withAttr(dlg, "name", "api_key");
+    key.value = "fixture-api-key";
+    form.event("submit"); await latest();
+    assert.equal(settingSaves, 1);
+    assert.equal(keySaves, 1);
+    assert.equal(testStatus(dlg), "Save failed");
+    assert.match(dialogs.at(-1).error.textContent, /model settings were saved, but the API Key was not/i);
+    assert.equal(key.value, "fixture-api-key");
+    assert.deepEqual(requests.find(r=>r.method==="PUT" && r.path==="/models/c").data,{display_name:"Changed"});
+
+    form.event("submit"); await latest();
+    assert.equal(settingSaves, 1);
+    assert.equal(keySaves, 2);
+    assert.equal(key.value, "");
+    assert.equal(testStatus(dialogs.at(-1).panel), "Saved");
+  } finally { done(); }
 });
 
 test("editing hides catalog controls and omits the old description when saving other settings", async () => {
@@ -711,7 +841,7 @@ test("editing hides catalog controls and omits the old description when saving o
     await latest();
     const drawer = dialogs.at(-1).panel;
     assert.equal(withTagText(drawer, "button", "Test this draft"), undefined);
-    assert.equal(withAttr(drawer, "name", "api_key"), undefined);
+    assert.equal(withAttr(drawer, "name", "api_key").value, "");
     assert.equal(withAttr(drawer, "name", "app_secret"), undefined);
     assert.equal(withTagText(drawer, "button", "Load provider options"), undefined);
     assert.equal(withAttr(drawer, "name", "description"), undefined);

@@ -116,6 +116,13 @@ def register_routes(router, workbench, *, principal, manager, summarize, invoke,
             raise HTTPException(422, "Saved model tests accept no query or body")
         return await invoke(workbench.saved_model_probe(caller, model))
 
+    @router.post("/models/{model}/test-key")
+    async def test_replacement_model_key(model: schema.NativeId, request: Request, caller=Depends(manager)):
+        if request.query_params:
+            raise HTTPException(422, "Model test does not accept query parameters")
+        draft = await body(request, schema.SavedModelTestKey)
+        return await invoke(workbench.saved_model_probe(caller, model, api_key=draft.api_key))
+
     @router.get("/models/{model}")
     async def get_model(model: schema.NativeId, caller=Depends(manager)):
         return await invoke(workbench.model(caller, model))
