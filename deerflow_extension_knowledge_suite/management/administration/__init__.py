@@ -15,7 +15,7 @@ import re
 import httpx
 
 from ..contracts import ManagementCredentialUnavailable
-from ._payloads import MAX_BODY, MODEL_KEYS, approved_model_origin, build_body, origin, reject_managed_provider, validate_model_spec
+from ._payloads import MAX_BODY, MODEL_KEYS, approved_model_origin, build_body, model_endpoint_origin, origin, reject_managed_provider, validate_model_spec
 from ._project import clean_output, model_usage, project, secret_values
 from ._routes import ROUTES, build_query, checked_id, plain_text, select
 
@@ -28,11 +28,6 @@ _ALIASES = {
     "models_delete": "model_delete",
     "credentials_set": "model_credentials_set",
     "credentials_clear": "model_credentials_clear",
-}
-_SAVED_PROBE_TYPES = {
-    "KnowledgeQA": "model_test_text",
-    "Embedding": "model_test_embedding",
-    "Rerank": "model_test_rerank",
 }
 
 
@@ -92,32 +87,58 @@ class WeKnoraAdministration:
             approved_model_origin(current.get("parameters", {}).get("base_url"))
         return await self._dispatch(action, route, ids, query, payload, credentials)
 
-    async def test_saved_model(self, model):
-        current = await self.execute("model_get", model=model)
-        model_type = current.get("type")
-        action = _SAVED_PROBE_TYPES.get(model_type)
-        if action is None or current.get("is_builtin") is not False or str(current.get("tenant_id")) != self._tenant or current.get("source") != "remote" or current.get("configuration_editable") is False:
-            raise PermissionError("This saved model cannot be tested")
-        params = current.get("parameters", {})
-        payload = {"modelName": current.get("name"), "baseUrl": params.get("base_url")}
-        provider = params.get("provider")
-        if provider not in (None, ""):
-            plain_text(provider, 100, required=True)
-            payload["provider"] = provider
-        if params.get("interface_type"):
-            payload["interfaceType"] = params["interface_type"]
-        if model_type == "Embedding":
-            payload["source"] = "remote"
-            embedding = params.get("embedding_parameters", {})
-            if type(embedding.get("dimension")) is int and embedding["dimension"] > 0:
-                payload["dimension"] = embedding["dimension"]
-            if type(embedding.get("supports_dimension_override")) is bool:
-                payload["supportsDimensionOverride"] = embedding["supports_dimension_override"]
-        # modelId is not allowed in any browser-supplied probe. WeKnora v0.8.3
-        # fills stored credentials and spec server-side, so bind it exclusively
-        # to the saved endpoint, provider, type and identity read above.
-        payload = build_body(action, payload, {})
-        payload["modelId"] = checked_id("model", model)
+    async def test_registered_draft(self, action, data):
+        model_type = {
+            "model_test_text": "KnowledgeQA",
+            "model_test_embedding": "Embedding",
+            "model_test_rerank": "Rerank",
+        }.get(action)
+        if model_type is None:
+            raise ValueError("Unsupported model test")
+        provider = data.get("provider")
+        explicit_provider = isinstance(provider, str) and re.fullmatch(r"[a-z0-9_-]{1,64}", provider)
+        # v0.8.3 chooses signing credentials before resolving the rerank vendor.
+        if action == "model_test_rerank" and not explicit_provider:
+            raise ValueError("Rerank testing requires an explicit canonical provider")
+        if os.getenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", "").strip():
+            return await self.execute(action, data=data)
+        endpoint = await self._registered_model_endpoint(provider, data.get("baseUrl"), model_type, data.get("apiKey"))
+        return await self._dispatch_registered_model(action, data, endpoint)
+
+    async def create_registered_model(self, data):
+        if os.getenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", "").strip():
+            return await self.execute("models_create", data=data)
+        params = data["parameters"]
+        endpoint = await self._registered_model_endpoint(params.get("provider"), params.get("base_url"), data.get("type"), params.get("api_key"))
+        return await self._dispatch_registered_model("model_create", data, endpoint)
+
+    async def _registered_model_endpoint(self, provider, endpoint, model_type, api_key):
+        if not isinstance(provider, str) or not re.fullmatch(r"[a-z0-9_-]{1,64}", provider):
+            raise ValueError("Select an explicit provider for the registered connection")
+        reject_managed_provider(provider)
+        if not api_key:
+            raise ValueError("Enter the draft API key instead of inheriting provider defaults")
+        model_endpoint_origin(endpoint)
+        rows = await self.execute("models_list")
+        for current in rows:
+            params = current.get("parameters")
+            if (
+                str(current.get("tenant_id")) == self._tenant
+                and current.get("is_builtin") is False
+                and current.get("status") == "active"
+                and current.get("source") == "remote"
+                # WeKnora's generic OpenAI-compatible provider uses the supplied
+                # base for all three types. Keep type-specific vendors pinned.
+                and (current.get("type") == model_type or provider == "generic")
+                and current.get("configuration_editable") is not False
+                and isinstance(params, dict)
+                and params.get("provider") == provider and params.get("base_url") == endpoint
+            ):
+                return params["base_url"]
+        raise ValueError("Test and save this new connection in WeKnora first")
+
+    async def _dispatch_registered_model(self, action, data, endpoint):
+        payload = build_body(action, data, {}, registered_endpoint=endpoint)
         route = ROUTES[action]
         return await self._dispatch(action, route, {}, {}, payload, self._credentials(route, payload))
 
@@ -157,7 +178,12 @@ class WeKnoraAdministration:
                 # them to a different vendor, account or endpoint.
                 raise ValueError("Create a new model instead of changing its connection")
         reject_managed_provider(parameters.get("provider"))
-        approved_model_origin(parameters.get("base_url"))
+        # The endpoint comes from the same tenant's saved model, immediately
+        # read from WeKnora. The patch cannot move that connection or its key.
+        if os.getenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", "").strip():
+            approved_model_origin(parameters.get("base_url"))
+        else:
+            model_endpoint_origin(parameters.get("base_url"))
         if "spec" in changed:
             validate_model_spec(changed["spec"], current["type"])
         present = {name: value for name, value in select(current, MODEL_KEYS).items() if value is not None}

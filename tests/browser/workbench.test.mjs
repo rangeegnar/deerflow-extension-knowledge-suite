@@ -108,6 +108,7 @@ test("model manager shows distinct categories and persists only entered create c
     root.find(node=>node.tag==="form" && node.find(child=>child.attrs.name==="name")).emit("submit");
     await tick();
     const create=calls.find(call=>call.method==="POST" && call.path.endsWith("/models"));
+    assert.equal(JSON.parse(create.body).source,"remote");
     assert.equal(JSON.parse(create.body).parameters.api_key,"fake-credential-for-test");
     assert.doesNotMatch(root.textContent,/fake-credential-for-test/);
   },({path,method})=>{
@@ -299,7 +300,7 @@ test("new model source is restricted to a supported remote endpoint",async()=>{
     await click("Model management");
     await click("New model");
     const source = root.find(node => node.attrs["data-model-section"] === "source");
-    assert.match(source.textContent, /API/);
+    assert.match(source.textContent, /Model source.*API/);
     assert.equal(input("source"), undefined, "source cannot be switched to a local runtime");
   });
 });
@@ -547,9 +548,11 @@ test("embedding creation exposes mandatory dimension outside the optional collap
     assert.ok(section.find(node=>node.attrs.name==="dimension"));
     const advanced=root.find(node=>node.attrs.class==="kb-model-advanced");
     assert.equal(advanced.find(node=>node.attrs.name==="dimension"),undefined);
-    const settings=root.find(node=>node.attrs["data-model-section"]==="settings");
-    assert.ok(settings.find(node=>node.attrs.name==="truncate_prompt_tokens"));
-    assert.ok(settings.find(node=>node.attrs.role==="switch"));
+    const connection=root.find(node=>node.attrs["data-model-section"]==="connection");
+    assert.equal(connection.find(node=>node.attrs.name==="dimension"),input("dimension"));
+    assert.ok(advanced.find(node=>node.attrs.name==="truncate_prompt_tokens"));
+    assert.ok(advanced.find(node=>node.attrs.role==="switch"));
+    assert.ok(advanced.find(node=>node.attrs.name==="compat_json"));
     input("type").value="KnowledgeQA";
     input("type").emit("change");
     assert.equal(section.hidden,true);
@@ -1027,9 +1030,44 @@ test("the model drawer presents connection testing and saving together without s
     const footer=root.find(n=>n.tag==="footer" && n.attrs.class==="kb-dialog-footer");
     assert.ok(footer,"a complete footer keeps actions off the editor fields");
     assert.ok(footer.find(n=>n.tag==="button" && n.textContent==="Test connection"));
-    assert.ok(footer.find(n=>n.tag==="button" && n.textContent==="Save and close"));
-    assert.ok(footer.find(n=>n.tag==="button" && n.textContent==="Cancel"));
+    assert.ok(footer.find(n=>n.tag==="button" && n.textContent==="Save"));
+    assert.equal(footer.find(n=>n.tag==="button" && n.textContent==="Cancel"), undefined);
+    const editor=root.find(n=>n.tag==="dialog" && n.attrs.class.includes("kb-model-editor"));
+    assert.ok(editor.find(n=>n.tag==="h2" && n.textContent==="New model"));
+    assert.ok(editor.find(n=>n.tag==="button" && n.attrs["aria-label"]==="Close"));
     assert.ok(calls.every(c=>c.method==="GET"));
+  });
+});
+
+test("an unchanged model save is local and a rejected edit shows only the save failure toast", async () => {
+  const saved={id:"existing-chat",type:"KnowledgeQA",name:"Existing chat",status:"active",source:"remote",is_builtin:false,
+    parameters:{provider:"openai",base_url:"https://example.test/v1",context_window:8192}};
+  await fixture("manager",async({root,click,calls,input})=>{
+    await click("Model management");
+    await click("Edit model: Existing chat");
+    const drawer=root.find(n=>n.tag==="dialog" && n.attrs.class.includes("kb-model-editor"));
+    const form=drawer.find(n=>n.tag==="form");
+    const toast=drawer.find(n=>n.attrs.class==="kb-settings-toast");
+    const updates=()=>calls.filter(n=>n.path===prefix+"/models/existing-chat" && n.method==="PUT");
+    form.emit("submit"); await tick();
+    assert.equal(updates().length,0,"unchanged save must not issue a model write");
+    assert.match(toast.textContent,/Saved/);
+    assert.equal(toast.attrs["data-tone"],"success");
+
+    input("display_name").value="Changed"; form.emit("input");
+    form.emit("submit"); await tick();
+    assert.equal(updates().length,1);
+    assert.deepEqual(JSON.parse(updates()[0].body),{display_name:"Changed"});
+    assert.match(toast.textContent,/Save failed/);
+    assert.equal(toast.attrs["data-tone"],"error");
+    assert.doesNotMatch(drawer.textContent,/Check the values and available provider capabilities[.]/);
+    assert.equal(input("display_name").value,"Changed");
+
+    form.emit("submit"); await tick();
+    assert.equal(updates().length,2,"a rejected edit is still retryable");
+  },({path,method})=>{
+    if(path===prefix+"/models") return json({items:[saved]});
+    if(path===prefix+"/models/existing-chat") return method==="GET" ? json(saved) : new Response(null,{status:422});
   });
 });
 

@@ -1,6 +1,6 @@
 /** R03/R04 tenant defaults: changed fields only, baseline revision, explicit reconciliation. */
 import { definiteWriteRejection } from "../shared/transport.mjs";
-import { items } from "../shared/ui.mjs";
+import { items, mountStatusToast } from "../shared/ui.mjs";
 
 export function mountRetrievalSettings(panel, u, signal) {
   const { el, t, button, field, api, listen } = u;
@@ -19,17 +19,9 @@ export function mountRetrievalSettings(panel, u, signal) {
   const container = el("div", "", { class: "kb-content-stack kb-retrieval-surface" });
   panel.append(header, message, problem, container);
   // Place it inside the top-layer native dialog, rather than behind its mask.
-  const toast = el("div", "", { class: "kb-settings-toast", role: "status", "aria-atomic": "true" });
-  (panel.closest?.("dialog") ?? panel).append(toast);
-  let toastTimer;
-  function clearToast() { clearTimeout(toastTimer); toast.replaceChildren(); }
-  function savedToast() {
-    clearToast();
-    toast.append(el("span", "✓", { class: "kb-settings-toast-icon", "aria-hidden": "true" }),
-      el("span", t("Saved", "已保存")));
-    toastTimer = setTimeout(clearToast, 2600);
-  }
-  signal.addEventListener("abort", clearToast, { once: true });
+  const toast = mountStatusToast(el, panel.closest?.("dialog") ?? panel, signal);
+  const clearToast = toast.clear;
+  const savedToast = () => toast.show(t("Saved", "已保存"));
   const schema = [
     {
       title: t("Recall", "召回"),

@@ -130,7 +130,7 @@ def _provider(row):
     if isinstance(row.get("models"), list):
         output["models"] = [select(model, "id name type api reasoning input context_window max_output_tokens dimension thinking_levels") for model in row["models"][:1000] if isinstance(model, dict)]
     # Do not return arbitrary HTML/SVG, internal URLs, or third-party defaults;
-    # writes/tests still require an explicitly configured operator allowlist.
+    # only the admitted connections from the trusted model list can be reused.
     return output
 
 

@@ -4,7 +4,7 @@ import json
 import os
 
 from . import _key
-from ._payloads import approved_model_origin, reject_managed_provider
+from ._payloads import approved_model_origin, model_endpoint_origin, reject_managed_provider
 from ._validation import _display_text, _identity, _numeric
 
 _MAX_INPUT = 4096
@@ -62,12 +62,7 @@ def _scores(rows, score_key, count):
 
 
 class ModelDiagnostics:
-    async def debug_model(self, model, *, confirm_cost, input, documents=None, options=None):
-        model = _identity(model)
-        if confirm_cost is not True:
-            raise ValueError("Confirm that model debugging may incur a charge")
-        documents, options = _debug_input(input, documents, options)
-
+    async def _read_saved_model_type(self, model, *, require_operator_origin):
         # Recheck the stored, authorized model immediately before a paid
         # debug call. No request field can override its endpoint or provider.
         current = await self.execute("models_get", model=model)
@@ -87,8 +82,47 @@ class ModelDiagnostics:
         if not isinstance(params, dict):
             raise ValueError("Saved model endpoint is unavailable")
         reject_managed_provider(params.get("provider"))
-        approved_model_origin(params.get("base_url"))
+        if require_operator_origin or os.getenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", "").strip():
+            approved_model_origin(params.get("base_url"))
+        else:
+            model_endpoint_origin(params.get("base_url"))
+        return model_type
 
+    async def test_saved_model(self, model):
+        model = _identity(model)
+        model_type = await self._read_saved_model_type(model, require_operator_origin=False)
+        # WeKnora resolves the actual stored settings and credentials itself.
+        # The browser cannot override the endpoint, provider, or sample text.
+        sample = "Reply with exactly OK." if model_type == "KnowledgeQA" else "Connection test."
+        documents = ["Connection test sample."] if model_type == "Rerank" else []
+        options = {"max_tokens": 16} if model_type == "KnowledgeQA" else {}
+        data = await self._native_model_debug(model, sample, documents, options)
+        output = {"available": data["ok"]}
+        if model_type == "Embedding" and data["ok"]:
+            observed = data.get("observations")
+            dimension = observed.get("dimension") if isinstance(observed, dict) else None
+            if _numeric(dimension, int, 1, 65_536):
+                output["dimension"] = dimension
+        return output
+
+    async def _native_model_debug(self, model, sample, documents, options):
+        result = await self._wire(
+            "POST",
+            f"/api/v1/models/{model}/debug",
+            mode="manage",
+            form={"input": sample, "documents": json.dumps(documents), "options": json.dumps(options)},
+        )
+        data = result.get("data")
+        if not isinstance(data, dict) or type(data.get("ok")) is not bool:
+            raise RuntimeError("Invalid model debug result")
+        return data
+
+    async def debug_model(self, model, *, confirm_cost, input, documents=None, options=None):
+        model = _identity(model)
+        if confirm_cost is not True:
+            raise ValueError("Confirm that model debugging may incur a charge")
+        documents, options = _debug_input(input, documents, options)
+        model_type = await self._read_saved_model_type(model, require_operator_origin=True)
         similarity = options.get("similarity", False)
         if model_type == "KnowledgeQA":
             if documents or "similarity" in options:
@@ -104,17 +138,7 @@ class ModelDiagnostics:
         secrets = (key, read)
         if any(secret and any(secret in text for text in [input, *documents]) for secret in secrets):
             raise ValueError("Do not send service credentials as model debugging text")
-        # Native endpoint requires multipart; supply only text parts,
-        # without any filename/image entry or model connection data.
-        result = await self._wire(
-            "POST",
-            f"/api/v1/models/{model}/debug",
-            mode="manage",
-            form={"input": input, "documents": json.dumps(documents), "options": json.dumps(options)},
-        )
-        data = result.get("data")
-        if not isinstance(data, dict) or type(data.get("ok")) is not bool:
-            raise RuntimeError("Invalid model debug result")
+        data = await self._native_model_debug(model, input, documents, options)
         output = {"ok": data["ok"], "model_type": model_type}
         if _numeric(data.get("elapsed_ms"), int, 0, 86_400_000):
             output["elapsed_ms"] = data["elapsed_ms"]

@@ -119,12 +119,17 @@ def reject_managed_provider(provider):
         raise ValueError("The WeKnora-managed provider is outside this integration")
 
 
-def approved_model_origin(value):
+def model_endpoint_origin(value):
     selected = origin(value)
     # The upstream resolver can infer this vendor from the URL and its native
     # test routes may resolve workspace cloud signing credentials internally.
     if "weknora.weixin.qq.com" in value.casefold():
         raise ValueError("The WeKnora-managed provider is outside this integration")
+    return selected
+
+
+def approved_model_origin(value):
+    selected = model_endpoint_origin(value)
     configured = os.getenv("KNOWLEDGE_PLATFORM_MODEL_ORIGINS", "").split(",")
     allowed = {origin(entry.strip(), bare=True) for entry in configured if entry.strip()}
     if selected not in allowed:
@@ -150,7 +155,7 @@ def validate_model_spec(spec, model_type=None):
             raise ValueError("Compatibility flags must be booleans")
 
 
-def _model_body(action, data):
+def _model_body(action, data, *, registered_endpoint=None):
     for key, choices in {"source": {"remote", "local"}, "type": _MODELS}.items():
         if key in data and (not isinstance(data[key], str) or data[key] not in choices):
             raise ValueError("Invalid model configuration")
@@ -160,7 +165,11 @@ def _model_body(action, data):
         fields = MODEL_PARAMS + (" api_key app_secret" if action == "model_create" else "")
         parameters = exact_object(data["parameters"], fields)
         reject_managed_provider(parameters.get("provider"))
-        if "base_url" in parameters and parameters["base_url"]:
+        if registered_endpoint is not None:
+            if action != "model_create" or parameters.get("base_url") != registered_endpoint:
+                raise ValueError("Model endpoint does not match the saved connection")
+            model_endpoint_origin(registered_endpoint)
+        elif "base_url" in parameters and parameters["base_url"]:
             approved_model_origin(parameters["base_url"])
         if "spec" in parameters:
             validate_model_spec(parameters["spec"], data.get("type"))
@@ -243,13 +252,19 @@ def _document_body(action, data, ids):
     return data
 
 
-def _provider_body(action, data):
+def _provider_body(action, data, *, registered_endpoint=None):
     reject_managed_provider(data.get("provider"))
     if action.startswith("model_test_"):
         plain_text(data.get("modelName"), 256, required=True)
         if data.get("source", "remote") != "remote":
             raise ValueError("Only an approved remote model endpoint can be tested")
-        approved_model_origin(data.get("baseUrl"))
+        if registered_endpoint is None:
+            approved_model_origin(data.get("baseUrl"))
+        else:
+            # Only the internal WeKnora catalog lookup can provide this binding.
+            if data.get("baseUrl") != registered_endpoint:
+                raise ValueError("Model test endpoint does not match the saved connection")
+            model_endpoint_origin(registered_endpoint)
         if "dimension" in data:
             integer(data["dimension"], 1, 100000)
         for field in ("apiKey", "appSecret"):
@@ -273,7 +288,7 @@ def _provider_body(action, data):
         validate_model_spec(data["spec"], model_type)
 
 
-def build_body(action, data, ids):
+def build_body(action, data, ids, *, registered_endpoint=None):
     if action not in _ACTION_BODY:
         if data is not None:
             raise ValueError("Operation does not accept a body")
@@ -297,9 +312,9 @@ def build_body(action, data, ids):
     elif action.startswith("document_"):
         data = _document_body(action, data, ids)
     elif action in {"model_create", "model_update"}:
-        _model_body(action, data)
+        _model_body(action, data, registered_endpoint=registered_endpoint)
     elif action.startswith("model_test_") or action == "model_catalog_resolve":
-        _provider_body(action, data)
+        _provider_body(action, data, registered_endpoint=registered_endpoint)
     elif action == "model_credentials_set":
         for value in data.values():
             plain_text(value, 4096, required=True)

@@ -111,7 +111,12 @@ async function section({ respond, rows = models, mount = mountModels, zh = false
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const withTagText = (root, tag, label) => root.find(node => node.tag === tag && node.textContent.trim() === label);
 const withAttr = (root, attr, value) => root.find(node => node.attrs[attr] === value);
-const testStatus = drawer => withAttr(drawer.find(node => node.tag === "footer"), "role", "status").textContent.trim();
+const toastFor = drawer => withAttr(drawer, "class", "kb-settings-toast");
+const testStatus = drawer => {
+  const toast = toastFor(drawer);
+  if (toast) return toast.children.find(child => child.attrs["aria-hidden"] !== "true")?.textContent.trim() ?? "";
+  return withAttr(drawer.find(node => node.tag === "footer"), "role", "status")?.textContent.trim() ?? "";
+};
 
 test("model categories default to all and stay keyboard-accessible while filtering", async () => {
   const { root, calls, done } = await section();
@@ -375,7 +380,7 @@ test("a pending draft probe disables save and an obsolete network error is not s
   const { root, dialogs, latest, done } = await section({ respond: path => path.endsWith("/tests/text") ? waiting : undefined });
   try {
     withTagText(root, "button", "New model").event("click");
-    const drawer = dialogs.at(-1).panel, save = withTagText(drawer, "button", "Save and close");
+    const drawer = dialogs.at(-1).panel, save = withTagText(drawer, "button", "Save");
     withAttr(drawer, "name", "name").value = "old-model";
     const base = withAttr(drawer, "name", "base_url");
     base.value = "https://first.example/v1"; base.event("input");
@@ -487,9 +492,9 @@ test("an editable embedding card opens the editor while independent actions do n
     body.event("click");
     await latest();
     const drawer = dialogs.at(-1).panel;
-    assert.ok(withTagText(drawer, "button", "Save and close"));
+    assert.ok(withTagText(drawer, "button", "Save"));
     assert.equal(withAttr(drawer, "name", "dimension").disabled, true);
-    assert.match(drawer.textContent, /existing index/i);
+    assert.equal(withAttr(drawer, "name", "supports_dimension_override").disabled, true);
     assert.match(drawer.textContent, /Configured/);
     withTagText(drawer, "button", "Test connection").event("click");
     await latest();
@@ -516,11 +521,13 @@ test("a native auto-detected text model stays editable and shows a single succes
     card.event("click");
     await latest();
     const drawer = dialogs.at(-1).panel;
-    assert.match(drawer.textContent, /Auto-detected by WeKnora/);
+    assert.equal(withAttr(drawer, "name", "provider"), undefined);
+    assert.doesNotMatch(drawer.textContent, /Auto-detected by WeKnora/);
     assert.equal(withTagText(drawer, "button", "Test this draft"), undefined);
     withTagText(drawer, "button", "Test connection").event("click");
     await latest();
     assert.equal(testStatus(drawer), "Connection succeeded");
+    assert.equal(toastFor(drawer).attrs["data-tone"], "success");
   } finally { done(); }
 });
 
@@ -537,16 +544,92 @@ test("the connection result in Chinese has only success or failure, including a 
     withAttr(drawer, "name", "base_url").value = "https://provider.test/v1";
     withAttr(drawer, "name", "dimension").value = "1024";
     const check = withTagText(drawer, "button", "测试连接");
-    for (const [response, expected] of [
-      [{ available: false }, "连接失败"],
-      [{ available: true, dimension: 768 }, "连接失败"],
-      [{ available: true, dimension: 1024 }, "连接成功"],
+    for (const [response, expected, tone] of [
+      [{ available: false }, "连接失败", "error"],
+      [{ available: true, dimension: 768 }, "连接失败", "error"],
+      [{ available: true, dimension: 1024 }, "连接成功", "success"],
     ]) {
       result = response;
       check.event("click");
       await latest();
       assert.equal(testStatus(drawer), expected);
+      const toast = toastFor(drawer);
+      assert.equal(toast.attrs.role, "status");
+      assert.equal(toast.attrs["data-tone"], tone);
+      assert.equal(toast.children[0].attrs["aria-hidden"], "true");
+      assert.equal(drawer.find(node => node.tag === "footer").find(node => node === toast), undefined);
     }
+  } finally { done(); }
+});
+
+test("model forms keep section headings and summary but omit field help, with no provider selector on edit", async () => {
+  const { root, dialogs, latest, done } = await section({ respond: path => path === "/models/c" ? models[0] : undefined });
+  try {
+    withTagText(root, "button", "New model").event("click");
+    const draft = dialogs.at(-1).panel;
+    assert.ok(withAttr(draft, "name", "provider"));
+    assert.equal(draft.find(node => node.tag === "small"), undefined);
+    assert.ok(withTagText(draft, "legend", "Model source"));
+    assert.ok(withTagText(draft, "legend", "Connection settings"));
+    assert.match(draft.textContent, /This test does not save the model/);
+    assert.equal(withTagText(draft, "button", "Cancel"), undefined);
+    withAttr(root, "aria-label", "Edit model: Desk Chat").event("click");
+    await latest();
+    const editor = dialogs.at(-1).panel;
+    assert.ok(withAttr(editor, "name", "base_url").disabled);
+    assert.equal(withAttr(editor, "name", "provider"), undefined);
+    assert.equal(editor.find(node => node.tag === "small"), undefined);
+    assert.ok(withTagText(editor, "legend", "Connection settings"));
+    assert.match(editor.textContent, /Tests use the saved settings/);
+    assert.doesNotMatch(editor.textContent, /OpenAI|Manage saved credentials/);
+    assert.equal(withTagText(editor, "button", "Cancel"), undefined);
+    const more = withAttr(editor, "aria-label", "Manage saved API Key");
+    assert.equal(more.textContent.trim(), "⋮");
+    more.event("click");
+    assert.match(dialogs.at(-1).panel.textContent, /Model credentials/);
+  } finally { done(); }
+});
+
+test("save shows a red toast on rejection and transitions a successful create to edit without a second create", async () => {
+  let attempts = 0;
+  const model = { ...models[0], name: "fixture-model" };
+  const { root, requests, dialogs, latest, done } = await section({ respond(path, options) {
+    if (path === "/models" && options.method === "POST") {
+      if (++attempts === 1) throw Object.assign(new Error("rejected"), { status: 422 });
+      return model;
+    }
+    if (path === "/models/c" && options.method === "PUT") return { ...model, display_name: options.data.display_name };
+  } });
+  try {
+    withTagText(root, "button", "New model").event("click");
+    const draft = dialogs.at(-1).panel;
+    assert.ok(withTagText(draft, "button", "Save"));
+    withAttr(draft, "name", "name").value = model.name;
+    withAttr(draft, "name", "base_url").value = model.parameters.base_url;
+    const key = withAttr(draft, "name", "api_key");
+    key.value = "fixture-key";
+    const submit = view => view.find(node => node.tag === "form").event("submit");
+    submit(draft);
+    await latest();
+    assert.equal(testStatus(draft), "Save failed");
+    assert.equal(toastFor(draft).attrs["data-tone"], "error");
+    assert.equal(key.value, "fixture-key");
+
+    submit(draft);
+    await latest();
+    const editing = dialogs.at(-1).panel;
+    assert.notEqual(editing, draft);
+    assert.equal(key.value, "");
+    assert.equal(withAttr(editing, "name", "provider"), undefined);
+    assert.equal(testStatus(editing), "Saved");
+    assert.equal(toastFor(editing).attrs["data-tone"], "success");
+
+    withAttr(editing, "name", "display_name").value = "Edit after create";
+    submit(editing);
+    await latest();
+    assert.equal(attempts, 2);
+    assert.equal(requests.filter(row => row.path === "/models/c" && row.method === "PUT").length, 1);
+    assert.equal(testStatus(dialogs.at(-1).panel), "Saved");
   } finally { done(); }
 });
 
@@ -557,7 +640,18 @@ test("new model supplies the same compatibility overrides to creation and its dr
     const drawer = dialogs.at(-1).panel;
     const advanced = withAttr(drawer, "class", "kb-model-advanced");
     assert.match(advanced.textContent, /Protocol compatibility override \(JSON\)/);
+    assert.equal(advanced.tag, "details");
+    assert.equal(advanced.children[0].tag, "summary");
+    assert.equal(advanced.children[0].textContent.trim(), "Advanced");
+    assert.equal(withAttr(drawer, "data-model-section", "settings"), undefined);
+    assert.ok(withAttr(advanced, "name", "context_window"));
+    assert.ok(withAttr(advanced, "name", "max_output_tokens"));
+    assert.ok(withAttr(advanced, "name", "max_concurrency"));
+    assert.ok(!advanced.open && !Object.hasOwn(advanced.attrs, "open"));
     const compat = withAttr(advanced, "name", "compat_json");
+    assert.equal(withAttr(advanced, "name", "description"), undefined);
+    assert.equal(withTagText(drawer, "button", "Load provider options"), undefined);
+    assert.ok(withAttr(drawer, "name", "provider"));
     assert.ok(compat);
     assert.equal(withAttr(drawer, "name", "app_secret"), undefined);
     withAttr(drawer, "name", "name").value = "fixture-model";
@@ -567,6 +661,8 @@ test("new model supplies the same compatibility overrides to creation and its dr
     form.event("submit");
     await latest();
     assert.ok(!requests.some(row => row.method === "POST"));
+    assert.equal(advanced.open, true);
+    assert.equal(compat.focused, true);
     compat.value = '{"max_tokens_field":"max_completion_tokens","supports_temperature":false}';
     withTagText(drawer, "button", "Test connection").event("click");
     await latest();
@@ -575,8 +671,11 @@ test("new model supplies the same compatibility overrides to creation and its dr
     await latest();
     const spec = { compat: { max_tokens_field: "max_completion_tokens", supports_temperature: false } };
     assert.deepEqual(requests.find(row => row.path.endsWith("/tests/text"))?.data.spec, spec);
-    assert.deepEqual(requests.find(row => row.path === "/models" && row.method === "POST")?.data.parameters,
+    const created = requests.find(row => row.path === "/models" && row.method === "POST")?.data;
+    assert.ok(created && !Object.hasOwn(created, "description"));
+    assert.deepEqual(created.parameters,
       { provider: "openai", base_url: "https://provider.test/v1", api_key: "synthetic-api-key", spec });
+    assert.ok(!requests.some(req => req.path.endsWith("/catalog/resolve")));
   } finally { done(); }
 });
 
@@ -600,8 +699,8 @@ test("pending credential replacement cannot be displaced by its clear action", a
   } finally { finish({}); done(); }
 });
 
-test("editing has only the saved test; catalog keeps the stored protocol and applies current compat", async () => {
-  const model = { ...models[0], parameters: { ...models[0].parameters,
+test("editing hides catalog controls and omits the old description when saving other settings", async () => {
+  const model = { ...models[0], description: "Existing native description", parameters: { ...models[0].parameters,
     spec: { api: "openai-completions", reasoning: false, compat: { supports_temperature: false } },
   } };
   const { root, dialogs, requests, latest, done } = await section({
@@ -614,18 +713,48 @@ test("editing has only the saved test; catalog keeps the stored protocol and app
     assert.equal(withTagText(drawer, "button", "Test this draft"), undefined);
     assert.equal(withAttr(drawer, "name", "api_key"), undefined);
     assert.equal(withAttr(drawer, "name", "app_secret"), undefined);
+    assert.equal(withTagText(drawer, "button", "Load provider options"), undefined);
+    assert.equal(withAttr(drawer, "name", "description"), undefined);
     const input = withAttr(drawer, "name", "compat_json");
     assert.deepEqual(JSON.parse(input.value), { supports_temperature: false });
     input.value = '{"max_tokens_field":"max_tokens"}';
     withTagText(drawer, "button", "Test connection").event("click");
     await latest();
-    withTagText(drawer, "button", "Load provider options").event("click");
-    await latest();
     const saved = requests.find(req => req.path.endsWith("/models/c/test"));
     assert.equal(saved?.method, "POST");
     assert.equal(saved?.data, undefined);
     assert.ok(!requests.some(req => req.path.endsWith("/tests/text")));
-    const expected = { api: "openai-completions", reasoning: false, compat: { max_tokens_field: "max_tokens" } };
-    assert.deepEqual(requests.find(req => req.path.endsWith("/catalog/resolve")).data.spec, expected);
+    drawer.find(node => node.tag === "form").event("submit");
+    await latest();
+    const update = requests.find(req => req.path === "/models/c" && req.method === "PUT");
+    assert.ok(update);
+    assert.equal(Object.hasOwn(update.data, "description"), false);
+    assert.deepEqual(update.data.parameters.spec, { compat: { max_tokens_field: "max_tokens" } });
+    assert.ok(!requests.some(req => req.path.endsWith("/catalog/resolve")));
+  } finally { done(); }
+});
+
+test("a rejected save keeps the draft API key for a retry", async () => {
+  let saves = 0;
+  const { root, dialogs, requests, latest, done } = await section({ respond(path, options) {
+    if (path === "/models" && options.method === "POST" && ++saves === 1) throw new Error("synthetic save rejection");
+  } });
+  try {
+    withTagText(root, "button", "New model").event("click");
+    const drawer = dialogs.at(-1).panel;
+    const key = withAttr(drawer, "name", "api_key");
+    withAttr(drawer, "name", "name").value = "fixture-model";
+    withAttr(drawer, "name", "base_url").value = "https://provider.test/v1";
+    key.value = "synthetic-draft-key";
+    const form = drawer.find(node => node.tag === "form");
+    form.event("submit");
+    await latest();
+    assert.equal(key.value, "synthetic-draft-key");
+    assert.equal(form.inert, false);
+    form.event("submit");
+    await latest();
+    assert.deepEqual(requests.filter(row => row.path === "/models" && row.method === "POST")
+      .map(row => row.data.parameters.api_key), ["synthetic-draft-key", "synthetic-draft-key"]);
+    assert.equal(key.value, "");
   } finally { done(); }
 });

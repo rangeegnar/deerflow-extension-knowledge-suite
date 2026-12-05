@@ -46,19 +46,30 @@ class ModelSettings:
             data.pop("source", None)  # The fixed text/rerank check bodies imply remote.
             if {"dimension", "supportsDimensionOverride"} & data.keys():
                 raise ValueError("Embedding-only probe parameters")
+        if action.startswith("model_test_"):
+            return await adapter.test_registered_draft(action, data)
         return await adapter.execute(action, data=data)
 
     async def saved_model_probe(self, principal, model):
-        revision, connection, adapter = await self._without_library(principal)
+        revision, connection, _ = await self._without_library(principal)
         await self._check_revision(principal, revision, connection)
-        return await adapter.test_saved_model(model)
+        from deerflow_extension_knowledge_suite.management.administration.operations import WeKnoraOperations
+
+        operations = WeKnoraOperations(
+            connection.base_url,
+            connection.tenant_id,
+            connection.read_api_key_env,
+            connection.api_key_env,
+            transport=self.platform.transport,
+        )
+        return await operations.test_saved_model(model)
 
     async def create_model(self, principal, body):
         revision, connection, adapter = await self._without_library(principal)
         if body.parameters.provider == "weknoracloud":
             raise ValueError("WeKnoraCloud tenant credential provisioning is not enabled")
         await self._check_revision(principal, revision, connection)
-        result = await adapter.execute("models_create", data=body.model_dump(exclude_none=True))
+        result = await adapter.create_registered_model(body.model_dump(exclude_none=True))
         return _model_identity(result, connection)
 
     async def change_model(self, principal, model, action, body=None, field=None):

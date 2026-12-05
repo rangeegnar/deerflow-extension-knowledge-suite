@@ -1,5 +1,5 @@
 import { definiteWriteRejection, enc } from "../shared/transport.mjs";
-import { items } from "../shared/ui.mjs";
+import { items, mountStatusToast } from "../shared/ui.mjs";
 
 const TYPES = ["KnowledgeQA", "Embedding", "Rerank"];
 const testKinds = { KnowledgeQA: "text", Embedding: "embedding", Rerank: "rerank" };
@@ -323,9 +323,19 @@ export function mountModels(panel, u, signal, task) {
     }
     list.append(section);
   }
+  function modelDialog(title, trigger) {
+    const focusTarget = { focus: () => (trigger?.isConnected === false ? list : trigger)?.focus?.() };
+    const dialog = u.dialog(title, focusTarget, editorKind, editorOptions);
+    if (dialog.closeButton) {
+      dialog.closeButton.textContent = "×";
+      dialog.closeButton.setAttribute("aria-label", t("Close", "关闭"));
+      dialog.closeButton.setAttribute("class", "kb-model-editor-close");
+    }
+    return dialog;
+  }
   function openEditor(model, trigger) {
     if (!canEdit(model) || signal.aborted) return;
-    const dialog = u.dialog(t("Edit model", "编辑模型"), trigger, editorKind, editorOptions);
+    const dialog = modelDialog(t("Edit model", "编辑模型"), trigger);
     const loading = el("p", t("Loading model…", "正在读取模型…"), { class: "kb-muted", role: "status" });
     dialog.panel.append(loading);
     void dialog.run(async () => {
@@ -339,32 +349,33 @@ export function mountModels(panel, u, signal, task) {
       edit(current, trigger, selectedType, dialog);
     }).finally(() => loading.remove?.());
   }
-  function edit(model, trigger, initialType = selectedType, opened) {
+  function edit(model, trigger, initialType = selectedType, opened, justSaved = false) {
     const isNew = !model;
     if (isNew && !availableTypes.length) return;
-    const dialog = opened ?? u.dialog(t("New model", "新建模型"), trigger, editorKind, editorOptions);
+    const dialog = opened ?? modelDialog(isNew ? t("New model", "新建模型") : t("Edit model", "编辑模型"), trigger);
     let describeType = () => {};
     if (dialog.header && dialog.heading) {
       const identity = el("div", "", { class: "kb-model-editor-identity" });
       const icon = el("span", "", { class: "kb-model-icon", "data-kind": model?.type ?? "KnowledgeQA", "aria-hidden": "true" });
-      const text = el("div");
-      const subtitle = el("p", "", { class: "kb-muted" });
-      text.append(dialog.heading, subtitle);
-      identity.append(icon, text);
-      dialog.header.replaceChildren(identity);
+      const summary = el("p", "", { class: "kb-model-editor-summary" });
+      const copy = el("div");
+      copy.append(dialog.heading, summary);
+      identity.append(icon, copy);
+      dialog.header.replaceChildren(identity, ...(dialog.closeButton ? [dialog.closeButton] : []));
       describeType = kind => {
         icon.setAttribute("data-kind", kind);
-        subtitle.textContent = ({
+        summary.textContent = ({
           KnowledgeQA: t("Configure a text model for knowledge bases.", "配置知识库使用的文本模型。"),
-          Embedding: t("Configure a model that generates vectors for knowledge bases.", "配置用于生成知识库向量的模型。"),
-          Rerank: t("Configure a model that reranks search results.", "配置用于结果重排序的模型。"),
+          Embedding: t("Configure an embedding model for vector retrieval.", "配置用于向量检索的模型。"),
+          Rerank: t("Configure a model to rerank search results.", "配置用于结果重排序的模型。"),
         })[kind];
       };
-      const descriptionType = isNew ? (availableTypes.includes(initialType) ? initialType : availableTypes[0]) : model.type;
-      describeType(descriptionType);
     }
+    const toast = mountStatusToast(el, dialog.node, dialog.signal);
+    const savedNotice = () => toast.show(t("Saved", "已保存"));
+    const saveFailed = () => toast.show(t("Save failed", "保存失败"), "error");
     const p = model?.parameters ?? {};
-    const form = dialog.form(t("Save and close", "保存并关闭"), async () => {
+    const form = dialog.form(t("Save", "保存"), async () => {
       if (isNew && !endpoint.value.trim()) {
         form.submit.disabled = false;
         dialog.error.textContent = t("Enter the service URL before creating a model.", "请先填写服务地址，再新建模型。");
@@ -381,7 +392,25 @@ export function mountModels(panel, u, signal, task) {
         form.submit.disabled = false;
         return;
       }
-      const data = payload(isNew);
+      const draft = payload(isNew);
+      const data = isNew ? draft : changedSettings(draft);
+      if (!isNew) {
+        const cleared = [
+          [maxContext, p.context_window], [maxOutput, p.max_output_tokens],
+          [concurrency, p.max_concurrency], [truncate, p.embedding_parameters?.truncate_prompt_tokens],
+        ].find(([input, previous]) => !input.disabled && input.value === "" && typeof previous === "number");
+        if (cleared) {
+          form.submit.disabled = false;
+          dialog.error.textContent = t("An existing numeric setting cannot be saved blank. Enter a value.", "已配置的数值不能留空，请填写后再保存。");
+          cleared[0].focus?.();
+          return;
+        }
+        if (!Object.keys(data).length) {
+          form.submit.disabled = false;
+          savedNotice();
+          return;
+        }
+      }
       if (type.value === "KnowledgeQA" && num(maxContext) && num(maxOutput) > num(maxContext)) {
         form.submit.disabled = false;
         dialog.error.textContent = t("Output tokens cannot exceed the context window.", "最大输出 Token 不能超过上下文长度。");
@@ -391,26 +420,36 @@ export function mountModels(panel, u, signal, task) {
       // focusable, especially when the Advanced panel has to open.
       form.form.inert = true;
       try {
-        await api(isNew ? "/models" : keyPath(model.id), { method: isNew ? "POST" : "PUT", data, signal: dialog.signal });
+        const saved = await api(isNew ? "/models" : keyPath(model.id), { method: isNew ? "POST" : "PUT", data, signal: dialog.signal });
+        clearSecrets();
         if (dialog.signal.aborted || signal.aborted) return;
-        await dialog.close();
-        if (!signal.aborted) {
-          // A reload replaces the card/button we just returned focus to.
-          if (trigger.getRootNode?.()?.activeElement === trigger) list.focus?.();
-          reload();
+        // Replace the form with a fresh saved snapshot. In particular, a
+        // successful create must no longer have a working POST submit button.
+        if (canEdit(saved) && (isNew || saved.id === model.id)) {
+          edit(saved, trigger, saved.type, undefined, true);
+        } else {
+          savedNotice();
         }
+        reload();
+      } catch (cause) {
+        saveFailed();
+        if (cause?.status === 422) {
+          // A definitive validation rejection is already announced by the
+          // toast. Keep the draft and allow a deliberate retry.
+          form.submit.disabled = false;
+          return;
+        }
+        throw cause; // Keep the shared warning for uncertain writes.
       } finally {
         form.form.inert = false;
-        clearSecrets();
       }
     });
     form.form.setAttribute("class", "kb-model-form");
     const fields = el("div", "", { class: "kb-model-form-content" });
     form.form.append(fields);
-    function group(title, caption, key) {
-      const part = el("fieldset", "", { class: "kb-model-field-section", ...(key ? { "data-model-section": key } : {}) });
+    function group(key, title) {
+      const part = el("fieldset", "", { class: "kb-model-field-section", "data-model-section": key });
       part.append(el("legend", title));
-      if (caption) part.append(el("p", caption, { class: "kb-muted" }));
       fields.append(part);
       return part;
     }
@@ -419,9 +458,10 @@ export function mountModels(panel, u, signal, task) {
     const editorTypes = isNew ? availableTypes : [initial];
     type.append(...editorTypes.map(kind => el("option", "", { value: kind })));
     type.value = initial;
+    describeType(initial);
     const kindButtons = new Map();
     if (isNew) {
-      const identity = group(t("Model type", "模型类型"), null, "type");
+      const identity = group("type", t("Model type", "模型类型"));
       const types = el("div", "", { class: "kb-model-editor-types", role: "radiogroup", "aria-label": t("Model type", "模型类型") });
       for (const [index, kind] of editorTypes.entries()) {
         const label = ({
@@ -459,86 +499,63 @@ export function mountModels(panel, u, signal, task) {
       syncType();
       invalidateTest();
     }
-    const origin = group(t("Model source", "模型来源"), null, "source");
-    origin.append(el("span", "☁ API", { class: "kb-model-api-source" }));
-    const access = group(t("Connection settings", "接入配置"), null, "connection");
-    const vendor = field(access, "provider", t("Provider", "服务商"), { kind: "select", value: p.provider ?? "", required: "" });
-    const providerInfo = el("p", "", { class: "kb-muted kb-model-provider-info" });
-    access.append(providerInfo);
+    const source = group("source", t("Model source", "模型来源"));
+    source.append(el("span", "☁ API", { class: "kb-model-api-source" }));
+    const access = group("connection", t("Connection settings", "接入配置"));
+    const vendor = isNew ? field(access, "provider", t("Provider", "服务商"), { kind: "select", value: "", required: "" }) : null;
     function showProviders() {
-      if (!isNew && !p.provider) {
-        vendor.replaceChildren(el("option", t("Auto-detected by WeKnora", "由 WeKnora 自动识别"), { value: "" }));
-        vendor.value = "";
-        return;
-      }
+      if (!vendor) return;
       const choices = providerChoices(providers, type.value, locale);
-      const prior = vendor.value || p.provider;
-      if (p.provider && !choices.some(([id]) => id === p.provider)) choices.unshift([p.provider, p.provider]);
+      const prior = vendor.value;
       vendor.replaceChildren(...choices.map(([id,label]) => el("option", label, { value: id })));
       vendor.value = choices.some(([id]) => id === prior) ? prior : choices[0]?.[0] ?? "";
-      showProviderInfo();
     }
-    function showProviderInfo() {
-      const match = providers.find(x => providerId(x) === vendor.value);
-      const localized = match?.descriptions?.[u.zh ? "zh-CN" : "en-US"];
-      providerInfo.textContent = typeof localized === "string" ? localized : typeof match?.description === "string" ? match.description : "";
-    }
-    vendor.disabled = !isNew;
     const name = field(access, "name", t("Model name", "模型名称"), {
       required: "", value: model?.name ?? "", maxlength: "100", autocomplete: "off", spellcheck: "false",
-      "aria-describedby": "df-kb-model-name-hint",
     });
-    const suggestions = el("datalist", "", { id: "df-kb-model-presets" });
-    suggestions.hidden = true;
-    const nameHint = el("small", "", { class: "kb-muted", id: "df-kb-model-name-hint" });
-    access.append(suggestions, nameHint);
+    const suggestions = isNew ? el("datalist", "", { id: "df-kb-model-presets" }) : null;
+    if (suggestions) access.append(suggestions);
     function showModelSuggestions() {
+      if (!suggestions || !vendor) return;
       const rows = providers.find(row => providerId(row) === vendor.value)?.models;
       const models = Array.isArray(rows) ? rows.filter(row => row && typeof row.id === "string" && row.id &&
         (!row.type || catalogType.get(String(row.type).toLowerCase()) === type.value)).slice(0, 100) : [];
       suggestions.replaceChildren(...models.map(row => el("option", row.name || row.id, { value: row.id })));
       if (models.length) name.setAttribute("list", "df-kb-model-presets");
       else name.removeAttribute?.("list");
-      nameHint.textContent = models.length ? t("Choose a model from the provider catalog or enter a custom model ID.",
-        "可从厂商目录选择，也可直接输入自定义模型名。") : "";
     }
     const display = field(access, "display_name", t("Display name (optional)", "显示名称（选填）"), { value: model?.display_name ?? "", maxlength: "200",
-      placeholder: t("e.g. Customer support model", "例如：客服问答模型"), "aria-describedby": "df-kb-model-display-hint" });
-    access.append(el("small", t("Shown in the interface only. Requests use the model name above.", "仅用于界面显示，实际调用仍使用上面的模型名称。"),
-      { class: "kb-muted", id: "df-kb-model-display-hint" }));
+      placeholder: t("e.g. Customer support model", "例如：客服问答模型") });
     const endpoint = field(access, "base_url", "Base URL", {
       type: "url", value: isNew ? "" : p.base_url ?? "", maxlength: "2048", ...(isNew ? { required: "" } : {}),
     });
     endpoint.disabled = !isNew;
-    if (!isNew) access.append(el("small", t("To change the provider or Base URL, create a new model.", "如需更换服务商或 Base URL，请新建模型。"), { class: "kb-muted" }));
     // A required input must not live inside the default-collapsed advanced section.
     const dimensionSection = el("div", "", { class: "kb-model-dimension" });
     const dim = field(dimensionSection, "dimension", t("Embedding dimension", "向量维度"), {
       type: "number", min: "128", max: "4096", step: "1", value: p.embedding_parameters?.dimension ?? "",
-      "aria-describedby": "df-kb-model-dimension-hint",
     });
-    dimensionSection.append(el("small", isNew ? t("Enter the dimension output by the provider model (128–4096).", "填写厂商模型实际输出的维度（128–4096）。")
-      : t("Dimension settings are locked to protect existing indexes. Create a new embedding model to change them.", "为保护现有索引，已锁定向量维度及覆盖设置。如需更改，请新建向量模型。"),
-      { class: "kb-muted", id: "df-kb-model-dimension-hint" }));
+    access.append(dimensionSection);
     if (!isNew) {
       for (const key of credentialFields) {
         const configured = model.credentials?.[key]?.configured;
         if (key !== "api_key" && configured !== true) continue;
-        const label = key === "api_key" ? "API Key" : t("Provider secret", "厂商密钥");
+        const label = key === "api_key" ? "API Key" : t("Additional secret", "附加密钥");
         const status = configured === true ? t("Configured", "已配置") :
           configured === false ? t("Not configured", "未配置") : t("Status unavailable", "状态不可用");
         const line = el("div", "", { class: "kb-model-credential-row" });
         const state = el("span", status, { "data-configured": String(configured === true) });
         const warning = el("p", "", { class: "kb-error", role: "alert" });
-        line.append(state, button(t("Manage saved credentials", "管理已保存的凭据"), () => {
+        const moreLabel = t("Manage saved ", "管理已保存的") + label;
+        line.append(state, button("⋮", () => {
           if (form.submit.disabled) return;
-          if (readCompat() === null || JSON.stringify(payload(false)) !== originalSettings) {
+          if (readCompat() === null || JSON.stringify(payload(false)) !== JSON.stringify(originalSettings)) {
             warning.textContent = t("Save or discard the draft before managing saved credentials.",
               "请先保存或放弃草稿，再管理已存凭据。");
             return;
           }
           credentials(model, trigger);
-        }, { "aria-label": t("Manage ", "管理") + label }));
+        }, { class: "kb-model-credential-more", "aria-label": moreLabel, title: moreLabel }));
         const block = el("div", "", { class: "kb-model-credential" });
         block.append(el("span", label), line, warning);
         access.append(block);
@@ -548,52 +565,36 @@ export function mountModels(panel, u, signal, task) {
       type: "password", autocomplete: "new-password", spellcheck: "false",
     }) : null;
     const credentialStatus = el("p", "", { role: "status", class: "kb-muted" });
-    if (isNew) {
-      access.append(el("small", t("Changing the Base URL, provider or model type clears the draft key. After testing, re-enter it before saving.",
-        "更改 Base URL、厂商或模型类型会清空当前填写的密钥；测试后如需保存，请重新输入。"), { class: "kb-muted" }),
-        credentialStatus);
-    }
-    const settings = group(t("Advanced settings", "高级选项"), null, "settings");
+    if (isNew) access.append(credentialStatus);
+    const advanced = el("details", "", { class: "kb-model-advanced" });
+    const advancedContent = el("div", "", { class: "kb-model-advanced-content" });
+    advanced.append(el("summary", t("Advanced", "高级")), advancedContent);
+    fields.append(advanced);
     const text = el("div", "", { class: "kb-model-option-group" });
     const embed = el("div", "", { class: "kb-model-option-group" });
     const common = el("div", "", { class: "kb-model-option-group" });
     const maxContext = field(text, "context_window", t("Context window", "上下文长度"), { type: "number", min: "1024", max: "5000000", value: p.context_window ?? "" });
     const maxOutput = field(text, "max_output_tokens", t("Maximum output tokens", "最大输出 Token"), { type: "number", min: "1", max: "1000000", value: p.max_output_tokens ?? "" });
-    embed.append(dimensionSection);
     const adjustable = field(embed, "supports_dimension_override", t("Custom output dimension", "自定义输出维度"), {
-      type: "checkbox", role: "switch", "aria-describedby": "df-kb-model-override-hint",
+      type: "checkbox", role: "switch",
     });
     adjustable.checked = p.embedding_parameters?.supports_dimension_override === true;
-    embed.append(el("small", t("Enable only when the provider supports the dimensions parameter.",
-      "仅在确认厂商支持 dimensions 参数时开启。"), { class: "kb-muted", id: "df-kb-model-override-hint" }));
     const truncation = el("div");
     const truncate = field(truncation, "truncate_prompt_tokens", t("Input truncation tokens", "输入截断 Token"), { type: "number", min: "0", max: "100000", value: p.embedding_parameters?.truncate_prompt_tokens ?? "" });
     embed.append(truncation);
     const concurrency = field(common, "max_concurrency", t("Background concurrency limit", "后台并发上限"), {
       type: "number", min: "0", max: "1024", value: p.max_concurrency ?? "",
       placeholder: t("0 uses the global default", "0 表示使用全局默认"),
-      "aria-describedby": "df-kb-model-concurrency-hint",
     });
-    common.append(el("small", t("Limits background jobs such as indexing; does not affect interactive chats.",
-      "限制入库等后台任务的并发，不影响交互式对话。"), { class: "kb-muted", id: "df-kb-model-concurrency-hint" }));
-    settings.append(text, embed, common);
-    const advanced = el("details", "", { class: "kb-model-advanced" });
-    advanced.append(el("summary", t("Advanced", "高级")));
-    const description = field(advanced, "description", t("Description", "描述"), { kind: "textarea", value: model?.description ?? "", maxlength: "2000" });
+    advancedContent.append(text, embed, common);
     const storedCompat = p.spec?.compat ?? {};
-    const compat = field(advanced, "compat_json", t("Protocol compatibility override (JSON)", "协议兼容覆盖（JSON）"), {
+    const compat = field(advancedContent, "compat_json", t("Protocol compatibility override (JSON)", "协议兼容覆盖（JSON）"), {
       kind: "textarea", maxlength: "2048", rows: "4", spellcheck: "false",
       value: Object.keys(storedCompat).length ? JSON.stringify(storedCompat, null, 2) : "",
-      "aria-describedby": "df-kb-model-compat-hint df-kb-model-compat-protocol df-kb-model-compat-index df-kb-model-compat-error",
+      "aria-describedby": "df-kb-model-compat-error",
     });
     const compatError = el("p", "", { role: "alert", class: "kb-error", id: "df-kb-model-compat-error" });
-    const protocolHint = el("small", "", { class: "kb-muted", id: "df-kb-model-compat-protocol" });
-    const indexHint = el("small", t("Changing truncation on an existing embedding model can make new vectors inconsistent with existing indexes. Plan a rebuild or use a new model.",
-      "改动现有向量模型的截断设置可能使新旧向量不一致。请先规划重建索引，或使用新模型。"),
-      { class: "kb-muted", id: "df-kb-model-compat-index" });
-    advanced.append(el("small", t("Only supported protocol fields are saved. Leave blank to use defaults; clearing a saved value removes the override.",
-      "仅保存受支持的协议字段。留空使用默认设置；清空已有内容会移除覆盖。"),
-      { class: "kb-muted", id: "df-kb-model-compat-hint" }), protocolHint, indexHint, compatError);
+    advancedContent.append(compatError);
     const compatExamples = {
       KnowledgeQA: '{"max_tokens_field":"max_completion_tokens"}',
       Embedding: '{"send_encoding_format":false}',
@@ -628,7 +629,6 @@ export function mountModels(panel, u, signal, task) {
       return Object.keys(spec).length ? spec : undefined;
     }
     // The backend separately validates the allowlist for the model type.
-    settings.append(advanced);
     function clearSecrets() { if (secret) secret.value = ""; }
     function showFields() {
       const embedding = type.value === "Embedding";
@@ -638,15 +638,6 @@ export function mountModels(panel, u, signal, task) {
       maxContext.disabled = maxOutput.disabled = !textModel;
       const protocol = p.spec?.api || model?.capabilities?.api;
       compat.setAttribute("placeholder", textModel && protocol && protocol !== "openai-completions" ? "" : compatExamples[type.value]);
-      protocolHint.textContent = ({
-        KnowledgeQA: t("The max_tokens_field example applies to Chat Completions, not all text protocols.",
-          "max_tokens_field 示例用于 Chat Completions，不适用于所有文本协议。"),
-        Embedding: t("Trial fields: send_encoding_format, accepts_truncate_prompt_tokens.",
-          "试用字段：send_encoding_format、accepts_truncate_prompt_tokens。"),
-        Rerank: t("Trial fields: send_top_n, accepts_truncate_prompt_tokens.",
-          "试用字段：send_top_n、accepts_truncate_prompt_tokens。"),
-      })[type.value];
-      indexHint.hidden = isNew || !embedding;
       const permitsTruncation = embedding && (readCompat() ?? storedCompat).accepts_truncate_prompt_tokens !== false;
       truncation.hidden = truncate.disabled = !permitsTruncation;
       adjustable.disabled = !embedding || !isNew;
@@ -663,7 +654,7 @@ export function mountModels(panel, u, signal, task) {
     // Draft secrets are bound to the chosen endpoint, provider and type.
     // Trimming follows the payload; a changed path on the same origin still
     // requires deliberate re-entry. No saved credential is touched.
-    const bindingKey = () => JSON.stringify([endpoint.value.trim(), vendor.value, type.value]);
+    const bindingKey = () => JSON.stringify([endpoint.value.trim(), vendor?.value ?? p.provider, type.value]);
     let binding = bindingKey();
     function bindingChanged() {
       const next = bindingKey();
@@ -681,7 +672,7 @@ export function mountModels(panel, u, signal, task) {
       refreshKinds(); describeType(type.value); showFields(); showProviders(); showModelSuggestions(); bindingChanged();
     }
     u.listen(type, "change", syncType, dialog.signal);
-    u.listen(vendor, "change", () => { showProviderInfo(); showModelSuggestions(); bindingChanged(); }, dialog.signal);
+    if (vendor) u.listen(vendor, "change", () => { showModelSuggestions(); bindingChanged(); }, dialog.signal);
     if (secret) u.listen(secret, "input", () => { credentialStatus.textContent = ""; }, dialog.signal);
     const num = input => input.value === "" ? undefined : Number(input.value);
     function payload(withCredentials) {
@@ -703,16 +694,32 @@ export function mountModels(panel, u, signal, task) {
         if (Object.keys(settings).length) parameters.embedding_parameters = settings;
       }
       if (withCredentials && secret?.value.trim()) parameters.api_key = secret.value.trim();
-      return { name: name.value.trim(), display_name: display.value.trim(), ...(isNew ? { type: type.value, source: "remote" } : {}), description: description.value.trim(), ...(isNew || Object.keys(parameters).length ? { parameters } : {}) };
+      return { name: name.value.trim(), display_name: display.value.trim(), ...(isNew ? { type: type.value, source: "remote" } : {}), ...(isNew || Object.keys(parameters).length ? { parameters } : {}) };
     }
-    const originalSettings = isNew ? "" : JSON.stringify(payload(false));
-    const result = el("p", "", { role: "status" });
-    const catalogResult = el("p", "", { role: "status" });
+    const originalSettings = isNew ? {} : payload(false);
+    function changedSettings(draft) {
+      const patch = {};
+      for (const key of ["name", "display_name"]) {
+        if (draft[key] !== originalSettings[key]) patch[key] = draft[key];
+      }
+      const parameters = {};
+      const before = originalSettings.parameters ?? {};
+      for (const [key, value] of Object.entries(draft.parameters ?? {})) {
+        if (key === "embedding_parameters") {
+          const old = before.embedding_parameters ?? {};
+          const changed = Object.fromEntries(Object.entries(value).filter(([field, next]) => next !== old[field]));
+          if (Object.keys(changed).length) parameters[key] = changed;
+        } else if (JSON.stringify(value) !== JSON.stringify(before[key])) {
+          parameters[key] = value;
+        }
+      }
+      if (Object.keys(parameters).length) patch.parameters = parameters;
+      return patch;
+    }
     let draftRevision = 0;
     function invalidateTest() {
       draftRevision++;
-      result.textContent = "";
-      catalogResult.textContent = "";
+      toast.clear();
     }
     u.listen(form.form, "input", invalidateTest, dialog.signal);
     u.listen(form.form, "change", invalidateTest, dialog.signal);
@@ -723,12 +730,12 @@ export function mountModels(panel, u, signal, task) {
       const f = saved ? null : payload(true);
       const spec = saved ? undefined : draftSpec();
       if (!saved && (!f.name || !endpoint.value.trim() || !vendor.value || endpoint.validity?.typeMismatch)) {
-        result.textContent = t("Enter the provider, model ID and service URL before testing.", "测试前请填写厂商、模型 ID 和服务地址。");
+        dialog.error.textContent = t("Enter the provider, model ID and service URL before testing.", "测试前请填写厂商、模型 ID 和服务地址。");
         return;
       }
       check.disabled = form.submit.disabled = true;
-      result.textContent = saved ? t("Testing the saved connection…", "正在测试已保存的连接…") :
-        t("Testing the draft connection…", "正在测试草稿连接…");
+      toast.clear();
+      check.textContent = t("Testing…", "测试中…");
       const version = draftRevision, testedBinding = bindingKey();
       const stillCurrent = () => !dialog.signal.aborted && draftRevision === version && bindingKey() === testedBinding;
       const failed = t("Connection failed", "连接失败");
@@ -751,46 +758,26 @@ export function mountModels(panel, u, signal, task) {
         const expected = saved ? p.embedding_parameters?.dimension : num(dim);
         const wrongDimension = type.value === "Embedding" && Number.isInteger(dimension) && dimension > 0 &&
           Number.isInteger(expected) && expected > 0 && dimension !== expected;
-        result.textContent = available === true && !wrongDimension
-          ? t("Connection succeeded", "连接成功") : failed;
+        if (available === true && !wrongDimension) toast.show(t("Connection succeeded", "连接成功"));
+        else toast.show(failed, "error");
       } catch {
-        if (stillCurrent()) result.textContent = failed;
+        if (stillCurrent()) toast.show(failed, "error");
       } finally {
-        if (!dialog.signal.aborted) check.disabled = form.submit.disabled = false;
+        if (!dialog.signal.aborted) {
+          check.disabled = form.submit.disabled = false;
+          check.textContent = testLabel;
+        }
       }
     }); }
-    const check = button(t("Test connection", "测试连接"), () => void runProbe());
-    const cancel = button(t("Cancel", "取消"), () => dialog.requestClose?.(), { class: "kb-model-cancel" });
-    const catalog = button(t("Load provider options", "加载厂商选项"), () => void dialog.run(async () => {
-      if (!checkCompat()) return;
-      const spec = draftSpec();
-      catalog.disabled = true;
-      const version = draftRevision;
-      try {
-        const value = await api("/models/catalog/resolve", { method: "POST", signal: dialog.signal, data: {
-          provider: vendor.value, model: name.value.trim(), model_type: type.value,
-          ...(spec ? { spec } : {}),
-          ...(endpoint.value.trim() ? { base_url: endpoint.value.trim() } : {}),
-        } });
-        if (dialog.signal.aborted || version !== draftRevision) return;
-        const data = value?.data ?? value;
-        const known = data?.model ?? data;
-        const capability = [known?.api, Array.isArray(known?.thinking_levels) ? known.thinking_levels.join(", ") : "", Number.isInteger(known?.dimension) ? String(known.dimension) : ""].filter(x => typeof x === "string" && x);
-        catalogResult.textContent = capability.length
-          ? t("Provider catalog: ", "厂商目录：") + capability.join(" · ")
-          : t("No extra options were reported by the provider.", "厂商未返回其他选项。");
-      } finally { catalog.disabled = false; }
-    }));
-    const catalogTools = el("div", "", { class: "kb-model-catalog-tools" });
-    catalogTools.append(catalog, catalogResult);
-    if (isNew || p.provider) access.append(catalogTools);
-    const feedback = el("div", "", { class: "kb-model-test-feedback" });
-    feedback.append(el("small", isNew
-      ? t("Testing calls the provider and may incur charges. It does not save a model.", "测试会调用厂商并可能产生费用，不会保存模型。")
-      : t("Test connection uses the saved settings and stored credentials, not unsaved form changes. The provider may charge for the test.",
-        "测试连接使用已保存的设置与凭据，不包含未保存的改动；厂商可能收取测试费用。"), { class: "kb-muted" }), result);
+    const testLabel = t("Test connection", "测试连接");
+    const check = button(testLabel, () => void runProbe());
+    const summary = el("p", isNew
+      ? t("This test does not save the model and may incur provider charges.", "测试不会保存模型，厂商可能收取测试费用。")
+      : t("Tests use the saved settings and credentials, not unsaved changes.", "测试使用已保存的设置与凭据，不包含未保存的改动。"),
+      { class: "kb-model-editor-summary" });
     dialog.signal.addEventListener("abort", clearSecrets, { once: true });
-    form.finish({ actions: [check, cancel], feedback });
+    form.finish({ actions: [check], feedback: summary });
+    if (justSaved) savedNotice();
     dialog.heading?.setAttribute("tabindex", "-1");
     dialog.heading?.focus?.({ preventScroll: true });
   }

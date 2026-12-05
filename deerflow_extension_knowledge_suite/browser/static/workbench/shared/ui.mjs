@@ -11,6 +11,27 @@ export function beginDialogExit(node) {
   return animation ? animation.finished.catch(() => {}) : null;
 }
 
+/** A short, non-blocking notification inside the current native dialog. */
+export function mountStatusToast(el, container, signal) {
+  const node = el("div", "", { class: "kb-settings-toast", role: "status", "aria-atomic": "true" });
+  container.append(node);
+  let timer;
+  function clear() {
+    clearTimeout(timer);
+    node.replaceChildren();
+  }
+  function show(message, tone = "success") {
+    if (signal.aborted) return;
+    clear();
+    node.setAttribute("data-tone", tone);
+    node.append(el("span", tone === "error" ? "×" : "✓", { class: "kb-settings-toast-icon", "aria-hidden": "true" }),
+      el("span", message));
+    timer = setTimeout(clear, 2600);
+  }
+  signal.addEventListener("abort", clear, { once: true });
+  return { show, clear };
+}
+
 export function ui(root, context) {
   const zh = context.locale.startsWith("zh");
   const t = (en, cn) => zh ? cn : en;
