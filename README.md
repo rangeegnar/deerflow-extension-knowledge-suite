@@ -101,13 +101,13 @@
 从 DeerFlow 仓库根目录执行。正在从旧插件切换时，先按[兼容切换与配置](#兼容切换与配置)备份并停用旧插件。
 
 ```bash
-# 将开源插件下载到 DeerFlow 的 examples/ 目录。
-git clone https://github.com/rangeegnar/deerflow-extension-knowledge-suite.git examples/deerflow-extension-knowledge-suite
+# 将独立扩展克隆到 DeerFlow 仓库旁边。
+git clone https://github.com/rangeegnar/deerflow-extension-knowledge-suite.git ../deerflow-extension-knowledge-suite
 
-# 进入 backend/，用 DeerFlow 扩展管理器安装。
+# 进入 backend/，用 DeerFlow 扩展管理器安装这个独立检出。
 cd backend
 uv run --frozen --no-group extensions deerflow extensions install \
-  ../examples/deerflow-extension-knowledge-suite --yes --required
+  ../../deerflow-extension-knowledge-suite --yes --required
 
 # 返回 DeerFlow 仓库根目录。
 cd ..
@@ -322,6 +322,8 @@ DeerFlow 原有的四个知识扩展按职责拆分，每个扩展解决其中�
 
 
 ## 验证
+
+审阅扩展时，请参考[独立仓库验证步骤](DEVELOPMENT.md)，在临时环境安装 wheel 并运行随包维护的测试。
 
 - `uv run --project backend --no-sync python scripts/check_extension.py /absolute/path/to/deerflow-extension-knowledge-suite` 校验项目、wheel 和已打包的 UI。
 - 在已安装兼容 DeerFlow 宿主及本套件和开发依赖的 Python 环境运行 `pytest -q`。涉及重置 schema 的用例没有显式隔离配置时会跳过。
